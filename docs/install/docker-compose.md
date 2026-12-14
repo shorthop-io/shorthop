@@ -41,6 +41,22 @@ It asks for the password twice (at least 12 characters). Then open
 
 > Run the same command any time to reset an admin's password, or to make someone an admin.
 
+## Single sign-on (optional)
+
+Add to `.env`, after registering Shorthop as a confidential OpenID Connect client with the
+redirect URI `http://localhost:8080/auth/sso/callback` (your real address in production):
+
+```bash
+OIDC_ISSUER=https://auth.example.com/application/o/shorthop/
+OIDC_CLIENT_ID=shorthop
+OIDC_CLIENT_SECRET=…
+OIDC_REDIRECT_URL=http://localhost:8080/auth/sso/callback
+```
+
+Then `docker compose up -d`. Invite people first — single sign-on only lets in addresses
+Shorthop already knows — and keep your admin password: it is the way in when the identity
+provider is down. Details: [Configuration](../configuration.md#single-sign-on).
+
 ## Ports
 
 | Port | What | Where it belongs |

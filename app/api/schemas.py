@@ -12,10 +12,51 @@ class _In(Schema):
 # --- alerts --------------------------------------------------------------------------
 
 class TimelineEventSchema(Schema):
+    id = fields.Int()
     at = fields.DateTime()
     kind = fields.Str()
     actor = fields.Str()
     detail = fields.Str()
+    # Suggestions only: {right, wrong, mine} — people's marks on an AI suggestion.
+    marks = fields.Dict(allow_none=True)
+
+
+class RunbookSchema(Schema):
+    signature = fields.Str()
+    alertname = fields.Str()
+    team_id = fields.Str(allow_none=True)
+    title = fields.Str()
+    body = fields.Str()
+    version = fields.Int()
+    source_event_id = fields.Int(allow_none=True)
+    updated_by = fields.Str()
+    updated_at = fields.DateTime()
+    created_at = fields.DateTime()
+
+
+class RunbookVersionSchema(Schema):
+    version = fields.Int()
+    title = fields.Str()
+    body = fields.Str()
+    edited_by = fields.Str()
+    edited_at = fields.DateTime()
+
+
+class SilenceRefSchema(Schema):
+    id = fields.Str()
+    matchers = fields.List(fields.Dict())
+    ends_at = fields.DateTime()
+    created_by = fields.Str()
+    comment = fields.Str()
+
+
+class SilenceStateSchema(Schema):
+    """Silenced right now, shown like "acknowledged": until when, by whom, and which silences
+    — `alerts.silence_state`. Null when not silenced."""
+    until = fields.DateTime()
+    by = fields.Str()
+    comment = fields.Str()
+    silences = fields.List(fields.Nested(SilenceRefSchema))
 
 
 class OccurrenceSchema(Schema):
@@ -44,6 +85,7 @@ class OccurrenceSchema(Schema):
     send_count = fields.Int()
     incident_id = fields.Str(allow_none=True)
     silenced_by = fields.List(fields.Str(), dump_default=list)
+    silence = fields.Nested(SilenceStateSchema, allow_none=True, dump_default=None)
 
 
 class HistoryItemSchema(Schema):
@@ -71,6 +113,9 @@ class OccurrenceDetailSchema(OccurrenceSchema):
     signature_labels = fields.Dict()
     events = fields.List(fields.Nested(TimelineEventSchema))
     history = fields.Nested(HistorySchema)
+    # How to fix it (triage.md P3): the runbook for this alert's signature, or null.
+    runbook = fields.Nested(RunbookSchema, allow_none=True)
+    runbook_can_edit = fields.Bool()
 
 
 class AlertListArgs(_In):
@@ -167,6 +212,12 @@ class MeSchema(UserSchema):
     contact_rules = fields.Method("_rules")
     contact_rules_default = fields.Method("_rules_default")
     contact_gap = fields.Method("_gap")
+    # The longest a silence may last here (MAX_SILENCE_DAYS) — the UIs offer up to this.
+    max_silence_days = fields.Method("_max_silence")
+
+    def _max_silence(self, obj):
+        from .. import config as cfg
+        return cfg.MAX_SILENCE_DAYS
 
     def _rules(self, obj):
         from ..core import contact

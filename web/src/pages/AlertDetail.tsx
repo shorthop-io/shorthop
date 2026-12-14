@@ -1,7 +1,9 @@
-import { useState } from "react";
-import { api, insightApi, RESOLUTION_CATEGORIES, type AlertDetail as Detail, type HistoryItem, type Related } from "../api";
+import { useEffect, useState } from "react";
+import { api, insightApi, RESOLUTION_CATEGORIES, runbookApi, type AlertDetail as Detail, type HistoryItem, type Related, type TimelineEvent } from "../api";
 import { Link, safeHref, useMe, useNavigate, useNow, usePoll } from "../app";
 import { Icon } from "../components/Icon";
+import { draftFromFixes, RunbookCard, SuggestionCheck, type RunbookPrefill } from "../components/Runbook";
+import { SilenceActions, SilencedNotice } from "../components/Silence";
 import { Empty, ErrorNotice, Labels, SeverityBadge, StatusBadge } from "../components/ui";
 import { duration, relative, wall } from "../time";
 
@@ -31,6 +33,25 @@ export function AlertDetail({ id }: { id: string }) {
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [prefill, setPrefill] = useState<RunbookPrefill | null>(null);
+  // ?draft=1 (from Insight's "deserve a runbook"): open the editor with what fixed it before.
+  const [drafted, setDrafted] = useState(false);
+  useEffect(() => {
+    if (drafted || !data || data.runbook || !data.runbook_can_edit) return;
+    if (new URLSearchParams(window.location.search).get("draft") !== "1") return;
+    setDrafted(true);
+    setPrefill({ body: draftFromFixes(data.history.recent_fixes), sourceEventId: null });
+  }, [data, drafted]);
+
+  const mark = async (ev: TimelineEvent, verdict: "right" | "wrong") => {
+    setActionError(null);
+    try {
+      const marks = await runbookApi.mark(ev.id, ev.marks?.mine === verdict ? null : verdict);
+      setData((d) => d && { ...d, events: d.events.map((e) => (e.id === ev.id ? { ...e, marks } : e)) });
+    } catch (e) {
+      setActionError((e as Error).message);
+    }
+  };
 
   const act = async (fn: () => Promise<Detail>, after?: () => void) => {
     setBusy(true);
@@ -92,30 +113,24 @@ export function AlertDetail({ id }: { id: string }) {
           {can("alerts:write") && (
             <section className="card pad">
               <h3 className="sub">{resolved ? (fixRecorded ? "What fixed it" : "Record what fixed it") : "Respond"}</h3>
-              {!resolved && (
+              {a.silence && <SilencedNotice silence={a.silence} now={now} resolved={resolved} canEnd busy={busy}
+                onEnd={() => act(async () => { await api.unsilenceAlert(a.id); return api.getAlert(a.id); })} />}
+              {!resolved && a.status === "firing" && (
                 <div className="detail-actions">
-                  {a.status === "firing" && (
-                    <button className="btn-primary" disabled={busy} onClick={() => act(() => api.ack(a.id))}>
-                      <Icon name="check" size={15} /> Acknowledge
-                    </button>
-                  )}
-                  {a.status === "acknowledged" && <span className="muted small">Acknowledged by {a.acked_by} {relative(a.acked_at, now)}</span>}
-                  <button className="btn-ghost" disabled={busy} onClick={() => act(async () => { await api.silenceAlert(a.id, 60); return api.getAlert(a.id); })}>
-                    <Icon name="bellOff" size={15} /> Silence 1 h
-                  </button>
-                  <button className="btn-ghost" onClick={() => navigate(`/silences/new?alert=${encodeURIComponent(a.id)}`)}>
-                    Silence…
+                  <button className="btn-primary" disabled={busy} onClick={() => act(() => api.ack(a.id))}>
+                    <Icon name="check" size={15} /> Acknowledge
                   </button>
                 </div>
               )}
-              {resolved && (
-                <div className="detail-actions">
-                  <span className="muted small">Flapping? Silence it now so the next flap does not page:</span>
-                  <button className="btn-ghost btn-sm" disabled={busy} onClick={() => act(async () => { await api.silenceAlert(a.id, 240); return api.getAlert(a.id); })}>
-                    <Icon name="bellOff" size={14} /> Silence 4 h
-                  </button>
-                  <button className="btn-ghost btn-sm" onClick={() => navigate(`/silences/new?alert=${encodeURIComponent(a.id)}`)}>Silence…</button>
-                </div>
+              {!resolved && a.status === "acknowledged" && <p className="muted small">Acknowledged by {a.acked_by} {relative(a.acked_at, now)}</p>}
+              <SilenceActions busy={busy}
+                label={a.silence ? "Silence longer" : resolved ? "Flapping? Silence" : "Silence"}
+                onSilence={(minutes, comment) => act(async () => { await api.silenceAlert(a.id, minutes, comment); return api.getAlert(a.id); })}
+                hint={a.silence ? undefined : "Silences this alert on any pod — its labels without pod and instance."} />
+              {!a.silence && (
+                <p className="muted small silence-more">
+                  <button type="button" className="link-btn" onClick={() => navigate(`/silences/new?alert=${encodeURIComponent(a.id)}`)}>Silence a different set of labels…</button>
+                </p>
               )}
               {resolved && fixRecorded && (
                 <p className="fix-line">
@@ -135,6 +150,13 @@ export function AlertDetail({ id }: { id: string }) {
                     {RESOLUTION_CATEGORIES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
                   </select>
                 </label>
+                {(() => {
+                  const sug = [...a.events].reverse().find((e) => e.kind === "suggestion" && e.marks);
+                  return sug && (
+                    <SuggestionCheck eventId={sug.id} actor={sug.actor} detail={sug.detail} marks={sug.marks!}
+                      canMark={can("alerts:write")} onMarked={(m) => setData((d) => d && { ...d, events: d.events.map((e) => (e.id === sug.id ? { ...e, marks: m } : e)) })} />
+                  );
+                })()}
                 <label>
                   What fixed it?
                   <textarea rows={3} value={note} maxLength={4000} onChange={(e) => setNote(e.target.value)}
@@ -150,6 +172,9 @@ export function AlertDetail({ id }: { id: string }) {
             </section>
           )}
 
+          <RunbookCard signature={a.signature} alertname={a.alertname} runbook={a.runbook} canEdit={a.runbook_can_edit}
+            prefill={prefill} now={now} ruleLink={runbook}
+            onSaved={(rb) => { setPrefill(null); setData((d) => d && { ...d, runbook: rb }); }} />
           <History history={a.history} now={now} />
           <FiresWith signature={a.signature} />
 
@@ -162,6 +187,22 @@ export function AlertDetail({ id }: { id: string }) {
                   <div>
                     <div><strong>{EVENT_LABEL[ev.kind] ?? ev.kind.replace("_", " ")}</strong>{ev.actor && <span className="muted"> · {ev.actor}</span>}</div>
                     {ev.detail && <div className={`tl-detail${ev.kind === "suggestion" ? " tl-suggestion-text" : ""}`}>{ev.detail}</div>}
+                    {ev.kind === "suggestion" && ev.marks && (
+                      <div className="suggestion-actions">
+                        {(["right", "wrong"] as const).map((v) => (
+                          <button key={v} className={`btn-ghost btn-sm${ev.marks!.mine === v ? " active" : ""}`}
+                            aria-pressed={ev.marks!.mine === v} disabled={!can("alerts:write")} onClick={() => mark(ev, v)}>
+                            <Icon name={v === "right" ? "check" : "x"} size={13} /> {v === "right" ? "Right" : "Wrong"}{ev.marks![v] ? ` · ${ev.marks![v]}` : ""}
+                          </button>
+                        ))}
+                        {a.runbook_can_edit && (
+                          <button className="btn-ghost btn-sm" onClick={() => {
+                            setPrefill({ body: ev.detail, sourceEventId: ev.id });
+                            document.getElementById("runbook")?.scrollIntoView({ behavior: "smooth" });
+                          }}><Icon name="note" size={13} /> Add to runbook</button>
+                        )}
+                      </div>
+                    )}
                     <div className="muted small" title={ev.at}>{wall(ev.at)} · {relative(ev.at, now)}</div>
                   </div>
                 </li>

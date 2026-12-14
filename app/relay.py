@@ -23,6 +23,7 @@ from urllib.parse import urlparse
 
 import requests
 
+from . import config as cfg
 from . import settings
 
 logger = logging.getLogger(__name__)
@@ -32,6 +33,8 @@ KEY_RE = re.compile(r"^shr_[0-9a-f-]{36}\.[A-Za-z0-9_-]{20,128}$")
 # The relay's event vocabulary. Anything else Shorthop pages about (e.g. a reassignment) is
 # "an incident needs your attention" to the phone.
 RELAY_EVENTS = ("triggered", "escalated", "resolved", "test")
+# iOS interruption levels a phone may ask for, per Shorthop (the relay's own list).
+INTERRUPTION_LEVELS = ("active", "time-sensitive", "passive")
 
 
 class RelayError(Exception):
@@ -67,6 +70,23 @@ def config() -> tuple[str, str] | None:
 
 def configured() -> bool:
     return config() is not None
+
+
+def installation_id() -> str | None:
+    """What the app files this server's pages under. One app is paired with several Shorthops
+    (test, stage, live, a company's and a private one), and every push names its server in
+    `data.installation`, so Acknowledge goes to the right one with the right token.
+
+    Through a relay: the relay installation's id, which is the middle of the key
+    (shr_<id>.<secret>) — the relay stamps it on every push itself, so another server cannot
+    pose as this one. Without a relay: this server's public address, which direct pushes carry
+    themselves. Changing either changes the id; the app learns the new one on its next launch
+    (PUT /devices/me/push answers with it). None = neither is known."""
+    conf = config()
+    if conf is not None:
+        return conf[1][4:40] if KEY_RE.match(conf[1]) else None
+    base = cfg.PUBLIC_API_URL or cfg.PUBLIC_URL
+    return f"url:{base}" if base else None
 
 
 def _call(method: str, path: str, json: dict | None = None) -> requests.Response:
@@ -170,11 +190,15 @@ def send_content() -> bool:
 
 
 def push(relay_device_id: str, incident_id: str, event: str,
-         text: tuple[str, str] | None = None) -> PushResult:
+         text: tuple[str, str] | None = None, prefs: dict | None = None) -> PushResult:
     """Page one phone. `text` = (title, body) for the lock screen; None = the relay's generic
-    wording. Raises RelayError for anything worth retrying later."""
+    wording. `prefs` = the phone's label / channel_id / interruption for this Shorthop (the
+    relay applies them even to its generic wording). Raises RelayError for anything worth
+    retrying later."""
     ev = event if event in RELAY_EVENTS else "triggered"
     body = {"device_id": relay_device_id, "incident_id": incident_id, "event": ev}
+    # An older relay drops these (EXCLUDE) and pages as before.
+    body.update({k: v for k, v in (prefs or {}).items() if v})
     if text is not None:
         # An older relay drops unknown fields (EXCLUDE) and shows its generic text instead.
         body["title"], body["body"] = text

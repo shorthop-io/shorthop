@@ -79,7 +79,7 @@ function Users({ users, meId, admin, now, run }: {
             </select>
           </Field>
           <button className="btn-primary"><Icon name="plus" size={15} /> Invite</button>
-          <p className="notice wide">They sign in with Google using this address. There is no self-signup.</p>
+          <p className="notice wide">They sign in with single sign-on (if configured) using this address, or with a password you set. There is no self-signup.</p>
         </form>
       )}
       {saved && <p className="notice notice--ok">{saved}</p>}
@@ -131,7 +131,7 @@ function Users({ users, meId, admin, now, run }: {
           </tbody>
         </table>
       </div>
-      <p className="notice">A break-glass password is for when Google sign-in itself is broken. Normal sign-in is Google.</p>
+      <p className="notice">A break-glass password is for when single sign-on itself is broken.</p>
     </>
   );
 }

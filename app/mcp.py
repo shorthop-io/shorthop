@@ -195,16 +195,16 @@ def _call(fn, *a, **kw):
 
 
 def _silenced(rows):
-    silences = alert_ops.active_silences()
-    for r in rows:
-        r.silenced_by = alert_ops.silenced_by(r, silences)
-    return rows
+    return alert_ops.with_silence_state(rows)
 
 
 def _detail(occ):
+    from . import runbooks
     _silenced([occ])
     occ.history = alert_ops.history(occ.signature, exclude_id=occ.id)
+    occ.runbook = runbooks.get(occ.signature)
     out = OccurrenceDetailSchema().dump(occ)
+    out.pop("runbook_can_edit", None)
     if cfg.PUBLIC_URL:
         out["url"] = f"{cfg.PUBLIC_URL}/alerts/{occ.id}"
     return out
@@ -241,6 +241,25 @@ def _list_alerts(args, ident):
       "alerts:read", {"alert_id": _str("Alert (occurrence) id")}, ("alert_id",))
 def _get_alert(args, ident):
     return _detail(_call(alert_ops.get, args["alert_id"]))
+
+
+@tool("get_runbook", "How to fix an alert",
+      "The runbook people wrote for an alert's signature: what to check and what fixes it. "
+      "Read it FIRST — it is the team's own knowledge, ahead of history and your own guesses. "
+      "Pass an alert_id or a signature. Answers found=false when there is none yet.",
+      "alerts:read",
+      {"alert_id": _str("Any occurrence of the alert"),
+       "signature": _str("The signature hash")})
+def _get_runbook(args, ident):
+    from . import runbooks
+    from .api.schemas import RunbookSchema
+    sig = args.get("signature")
+    if not sig:
+        if not args.get("alert_id"):
+            raise ToolError("pass alert_id or signature")
+        sig = _call(alert_ops.get, args["alert_id"]).signature
+    rb = runbooks.get(sig)
+    return {"found": False, "signature": sig} if rb is None else {"found": True, **RunbookSchema().dump(rb)}
 
 
 @tool("alert_history", "Past occurrences of an alert",

@@ -26,7 +26,7 @@ def _device(client, user):
 
 # --- the public door -------------------------------------------------------------------
 
-@pytest.mark.parametrize("path", ["/", "/login", "/incidents", "/auth/google", "/mcp",
+@pytest.mark.parametrize("path", ["/", "/login", "/incidents", "/auth/google", "/auth/sso", "/mcp",
                                   "/metrics", "/docs", "/openapi.json",
                                   "/ingest/prometheus/api/v2/alerts", "/ingest/webhook"])
 def test_public_door_answers_only_the_phone_and_calendar_surface(client, public, path):

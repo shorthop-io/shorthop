@@ -2,7 +2,7 @@
 
 You are signed in as the first admin. To get your first page:
 
-1. **People** — invite your team by email. They sign in with Google (if configured) or with a
+1. **People** — invite your team by email. They sign in with single sign-on (if configured) or with a
    password an admin sets for them. Roles: *viewer* (read), *responder* (acknowledge, resolve,
    silence, take shifts), *admin* (everything).
 2. **People → Teams** — group people; routes and schedules belong to teams.

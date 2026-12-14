@@ -380,6 +380,20 @@ h3.sub { color: var(--navy); font-size: 0.95rem; margin: 0 0 0.6rem; }
 .level-picker { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; margin: 0.75rem 0 0.25rem; }
 .level-picker .seg-btn:disabled { cursor: default; }
 .level-picker .seg-btn.active:disabled { opacity: 1; }
+/* Silence: one-click durations, a date for the long ones, and the "Silenced until" notice. */
+.silence-actions { margin: 0.5rem 0; }
+.silence-label { display: flex; align-items: center; gap: 0.3rem; font-size: 0.85rem; font-weight: 600; color: var(--ink); margin: 0 0 0.4rem; }
+.silence-picks { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
+.silence-picks .btn-sm.active { background: var(--bg-soft-2); }
+.silence-custom { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: flex-end; margin-top: 0.6rem; }
+.silence-custom label { flex: 1 1 12rem; min-width: 0; }
+.silence-custom-go { display: flex; align-items: center; gap: 0.5rem; }
+.silence-hint { margin: 0.4rem 0 0; }
+.silence-more { margin: 0.2rem 0 0.6rem; }
+.notice--silenced { background: var(--bg-soft-2); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 0.55rem 0.75rem; margin: 0 0 0.85rem; align-items: center; flex-wrap: wrap; }
+.notice--silenced .silenced-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.15rem; }
+.notice--silenced > .btn-sm { flex-shrink: 0; margin-left: auto; }
+.tl-silenced, .tl-unsilenced { background: var(--bg-soft-2); color: var(--muted); }
 .more-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: flex-start; margin: 0.5rem 0; }
 .more-actions > .reassign-form { flex-basis: 100%; }
 .more-actions > .reassign-open { display: flex; }
@@ -654,3 +668,36 @@ button.tl-seg:hover { filter: brightness(1.1); }
 .relay-account { display: flex; flex-direction: column; align-items: flex-start; gap: 0.4rem;
   padding: 0.7rem 0.85rem; border: 1px solid var(--line); border-radius: 10px; }
 .relay-account-link { display: inline-flex; align-items: center; gap: 0.4rem; text-decoration: none; }
+
+/* --- AI triage (pages/Triage.tsx) ------------------------------------------------------- */
+.triage-legacy { list-style: none; margin: 0.6rem 0 0; padding: 0; display: flex; flex-direction: column; }
+.triage-legacy li { display: flex; gap: 1rem; align-items: center; justify-content: space-between;
+  padding: 0.55rem 0; border-top: 1px solid var(--line); }
+.triage-legacy li:first-child { border-top: 0; }
+.triage-legacy li > span { min-width: 0; }
+@media (max-width: 640px) {
+  .triage-legacy li { flex-direction: column; align-items: flex-start; gap: 0.4rem; }
+}
+
+/* --- runbooks (components/Runbook.tsx) ---------------------------------------------------- */
+.runbook-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+.runbook-head .sub { display: flex; align-items: center; gap: 0.4rem; margin: 0; }
+.runbook-body { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 0.6rem; line-height: 1.5; }
+.runbook-meta { margin: 0.6rem 0 0; }
+.runbook-versions { list-style: none; margin: 0.4rem 0 0; padding: 0; display: flex; flex-direction: column; gap: 0.3rem; }
+.runbook-versions summary { cursor: pointer; font-size: 0.85rem; color: var(--muted-2); }
+.runbook-list-item + .runbook-list-item { border-top: 1px solid var(--line); padding-top: 0.6rem; margin-top: 0.6rem; }
+.suggestion-actions { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.4rem; }
+.suggestion-actions .btn-sm.active { border-color: var(--sea); background: var(--accent-soft); color: var(--navy); font-weight: 600; }
+
+/* --- built-in triage (components/TriageTools.tsx) ----------------------------------------- */
+.tool-picker { display: flex; flex-direction: column; gap: 0.5rem; }
+.tool-group { margin: 0; padding: 0.4rem 0.6rem 0.5rem; }
+.tool-row { align-items: flex-start; }
+.tool-row > span { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.35rem; min-width: 0; }
+.tool-desc { flex-basis: 100%; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.triage-calls { list-style: none; margin: 0.3rem 0 0; padding: 0; font-size: 0.82rem; }
+.triage-calls li { overflow-wrap: anywhere; }
+
+.suggestion-check { border: 1px dashed var(--warn-line); border-radius: 8px; padding: 0.6rem 0.75rem; display: flex; flex-direction: column; gap: 0.35rem; }
+.suggestion-check-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12rem; overflow: auto; font-size: 0.88rem; }

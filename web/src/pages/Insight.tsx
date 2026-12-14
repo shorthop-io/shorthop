@@ -106,6 +106,65 @@ export function Insight() {
             )}
           </section>
 
+          {data.suggestions && (data.suggestions.written > 0 || (data.triage_runs?.runs ?? 0) > 0) && (
+            <section className="card pad">
+              <h3 className="sub">AI triage</h3>
+              <p className="muted small">Suggestions agents wrote in this window, and how responders marked them on the alert page. Only marks count: a suggestion nobody marked is not counted as right.</p>
+              <div className="tiles">
+                <Tile label="Suggestions" value={String(data.suggestions.written)} note={`${data.suggestions.right + data.suggestions.wrong} mark(s)`} />
+                <Tile label="Marked right" value={data.suggestions.hit_rate === null ? "—" : `${Math.round(data.suggestions.hit_rate * 100)}%`}
+                  note={data.suggestions.hit_rate === null ? "nobody has marked one yet" : `${data.suggestions.right} right · ${data.suggestions.wrong} wrong`} />
+                {data.triage_runs && data.triage_runs.runs > 0 && (
+                  <Tile label="Built-in runs" value={String(data.triage_runs.runs)}
+                    note={`about $${data.triage_runs.cost.toFixed(2)}${data.triage_runs.cost_unknown ? ` + ${data.triage_runs.cost_unknown} of unknown price` : ""}`} />
+                )}
+              </div>
+            </section>
+          )}
+
+          {data.triage_quality && (data.triage_quality.by_route.length > 0 || data.triage_quality.time_to_ack.with.n > 0) && (
+            <section className="card pad">
+              <h3 className="sub">Is triage any use?</h3>
+              <div className="tiles">
+                <Tile label="Acknowledged, with a suggestion (p50)" value={secs(data.triage_quality.time_to_ack.with.p50_s)}
+                  note={`${data.triage_quality.time_to_ack.with.n} incident(s)`} />
+                <Tile label="Acknowledged, without (p50)" value={secs(data.triage_quality.time_to_ack.without.p50_s)}
+                  note={`${data.triage_quality.time_to_ack.without.n} incident(s)`} />
+                <Tile label="Cost per useful note" value={data.triage_quality.cost_per_useful_note === null ? "—" : `$${data.triage_quality.cost_per_useful_note.toFixed(2)}`}
+                  note={data.triage_quality.useful_notes ? `${data.triage_quality.useful_notes} built-in note(s) marked right` : "no built-in note marked right yet"} />
+              </div>
+              <p className="muted small">Faster acknowledgement with a suggestion is a correlation, not proof: the incidents differ. A useful note is one marked right more often than wrong.</p>
+              {[["Route", data.triage_quality.by_route], ["Agent", data.triage_quality.by_agent]].map(([label, rows]) => (rows as typeof data.triage_quality.by_route).length > 0 && (
+                <div className="table-wrap" key={label as string}>
+                  <table>
+                    <thead><tr><th>{label as string}</th><th className="num">Right</th><th className="num">Wrong</th><th className="num">Hit rate</th></tr></thead>
+                    <tbody>
+                      {(rows as typeof data.triage_quality.by_route).map((r) => (
+                        <tr key={r.name}><td>{r.name}</td><td className="num">{r.right}</td><td className="num">{r.wrong}</td>
+                          <td className="num">{r.hit_rate === null ? "—" : `${Math.round(r.hit_rate * 100)}%`}</td></tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ))}
+            </section>
+          )}
+
+          {(data.runbook_candidates ?? []).length > 0 && (
+            <section className="card pad">
+              <h3 className="sub">Alerts that deserve a runbook</h3>
+              <p className="muted small">They fire often, people wrote down how they fixed them, and there is no runbook yet. Writing one opens with those fix notes as a draft.</p>
+              <ul className="triage-legacy">
+                {data.runbook_candidates!.map((c) => (
+                  <li key={c.signature}>
+                    <span><strong>{c.alertname}</strong> <span className="muted small">· fired {c.fired}× · {c.fixes} fix notes</span></span>
+                    <Link to={`/alerts/${c.alert_id}?draft=1#runbook`} className="btn-ghost btn-sm"><Icon name="note" size={14} /> Write the runbook</Link>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
           <section className="card pad">
             <h3 className="sub">Response by team</h3>
             {data.response_by_team.length === 0 ? <p className="muted small">No incidents in this window.</p> : (

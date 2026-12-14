@@ -4,7 +4,7 @@
 
 | | Port 8080 — private | Port 8081 — public |
 |---|---|---|
-| Web UI, sign-in, Google SSO | ✓ | — |
+| Web UI, sign-in, single sign-on | ✓ | — |
 | Alert ingest, MCP, `/metrics`, API docs | ✓ | — |
 | API (`/api/v1/*`) | any credential | **phone tokens only** — no cookies, no personal or integration tokens |
 | Phone pairing, calendar feeds, `/healthz` | ✓ | ✓ |
@@ -25,7 +25,13 @@ role on every request, so demoting or disabling someone takes effect at once.
 
 ## Sign-in
 
-Google SSO (optional) or a password. People are invited first — nobody can sign themselves up.
+Single sign-on with any OpenID Connect provider (optional) or a password. People are invited
+first — nobody can sign themselves up, and an SSO account whose email Shorthop does not know is
+refused. Only verified email addresses are accepted. The ID token's signature is checked
+against the provider's published keys, along with its issuer, audience, expiry and a
+per-sign-in nonce; the flow uses `state` and PKCE. The password sign-in stays available as
+break-glass, because the identity provider may be down in the same outage Shorthop is paging
+you about.
 Failed password sign-ins are rate-limited per address and per email.
 
 ## Outbound

@@ -146,6 +146,10 @@ def _open_incident(db, route: Route, view: routing.RouteView, key: str, occ: Occ
         if existing is not None:
             return existing
         raise
+    # Only for an incident THIS call opened: the race above hands back one somebody else opened,
+    # and they queued its triage.
+    from . import triage
+    triage.enqueue(db, inc, route, occ)
     return inc
 
 
@@ -390,9 +394,6 @@ def add_note(incident_id: str, actor: str, text: str, kind: str = "note") -> Inc
     return inc
 
 
-SNOOZE_MAX = dt.timedelta(hours=24)
-
-
 def snooze_matchers(inc: Incident) -> list[dict]:
     """The silence that covers THIS incident: its group labels (what made the alerts one
     incident), or — for a route that groups nothing — the alert name, when every alert shares
@@ -415,31 +416,66 @@ def snooze_matchers(inc: Incident) -> list[dict]:
             for k, v in sorted(labels.items())]
 
 
-def snooze(incident_id: str, actor: str, minutes: int, comment: str | None = None):
-    """Silence the incident's alerts for a while (≤ 24 h). Escalation HOLDS while every open
-    alert is silenced and resumes where it was when the silence ends — the same silence the
-    Silences page makes, so it can be seen and expired there."""
+def silence(incident_id: str, actor: str, minutes: int, comment: str | None = None):
+    """Silence the incident's alerts for a while — up to MAX_SILENCE_DAYS, like any silence.
+    While it lasts nothing about the incident is sent: escalation HOLDS and resumes where it
+    was when the silence ends, and the resolved notice is not sent either. It is an ordinary
+    silence, so it is on the Silences page and can be ended there or on the incident.
+
+    ("Snooze" is the old name for exactly this; `snooze` stays as an alias.)"""
     from . import alerts as alert_ops
     from .alerts import AlertError
 
     inc = get(incident_id)
-    # A resolved incident may be snoozed too: a flapping one is resolved between flaps, and a
+    # A resolved incident may be silenced too: a flapping one is resolved between flaps, and a
     # silence on its labels is what keeps the next flap from opening a new page.
     m = snooze_matchers(inc)
     if not m:
         raise AlertError("this incident's alerts share no labels to silence on — "
                          "make a silence on the Silences page")
-    if not 1 <= int(minutes) <= SNOOZE_MAX.total_seconds() // 60:
-        raise AlertError("snooze for 1 minute to 24 hours")
+    days = cfg.MAX_SILENCE_DAYS
+    if not 1 <= int(minutes) <= days * 24 * 60:
+        raise AlertError(f"silence for 1 minute to {days} days")
     t = now()
-    why = (comment or "").strip() or f"snoozed incident #{inc.number}"
-    s = alert_ops.create_silence(m, t, t + dt.timedelta(minutes=int(minutes)), why, actor,
-                                 team_id=inc.team_id, max_duration=SNOOZE_MAX)
-    span = f"{int(minutes) // 60} h" if int(minutes) % 60 == 0 else f"{int(minutes)} min"
-    _incident_event(inc, "silenced", actor, f"snoozed for {span}: {why}")
-    _slack(SessionLocal, inc, f":zzz: Snoozed for {span} by {actor}: {why}")
+    why = (comment or "").strip()
+    s = alert_ops.create_silence(m, t, t + dt.timedelta(minutes=int(minutes)),
+                                 why or f"silenced incident #{inc.number}", actor,
+                                 team_id=inc.team_id)
+    span = alert_ops.span_text(minutes)
+    _incident_event(inc, "silenced", actor, f"for {span}" + (f": {why}" if why else ""))
+    _slack(SessionLocal, inc, f":zzz: Silenced for {span} by {actor}" + (f": {why}" if why else ""))
     SessionLocal.commit()
     return s
+
+
+snooze = silence
+
+
+def unsilence(incident_id: str, actor: str) -> list:
+    """End every silence covering this incident. Escalation picks up at once — not on the
+    next recheck — because whoever ended it wants the incident live again."""
+    from . import alerts as alert_ops
+
+    inc = get(incident_id)
+    ended = alert_ops.end_silences(inc.alerts, actor)
+    n = len(ended)
+    _incident_event(inc, "unsilenced", actor, f"ended {n} silence" + ("" if n == 1 else "s"))
+    _slack(SessionLocal, inc, f":bell: Silence ended by {actor}")
+    resume_after_silence(inc.id)
+    SessionLocal.commit()
+    return ended
+
+
+def resume_after_silence(incident_id: str) -> None:
+    """A held escalation step is rechecked every SUPPRESSED_RECHECK_SECONDS; after a silence
+    is ended by hand, run it now instead. Only a step within one recheck of now can be a held
+    one — a step scheduled further out keeps its time (ending a silence must not skip the
+    delay a policy puts between steps)."""
+    inc = SessionLocal.get(Incident, incident_id)
+    if inc is not None and inc.status == "triggered" and inc.next_step_at is not None:
+        t = now()
+        if t < aware(inc.next_step_at) <= t + dt.timedelta(seconds=cfg.SUPPRESSED_RECHECK_SECONDS):
+            inc.next_step_at = t
 
 
 HELP_ALERTNAME = "HelpRequested"

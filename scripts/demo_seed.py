@@ -22,7 +22,8 @@ from app.db import SessionLocal  # noqa: E402
 from app.models import (  # noqa: E402
     Channel, EscalationPolicy, Incident, Inhibition, Integration, JiraIssue, LabelRule, Notification, Occurrence, Route,
     Schedule,
-    ScheduleOverride, Team, TeamMember, User, now,
+    McpServer, Runbook, RunbookVersion, ScheduleOverride, SuggestionMark, Team, TeamMember, TimelineEvent,
+    TriageJob, TriageProfile, User, now,
 )
 
 DEMO_PASSWORD = "demo-password-123"
@@ -63,7 +64,34 @@ hook_ch = Channel(name="team chat", kind="webhook", config={"url": "https://hook
 jira_ch = Channel(name="ops jira", kind="jira", config={
     "site": "https://acme.atlassian.net", "email": "shorthop@example.com", "api_token": "demo-token",
     "project_key": "OPS", "issue_type": "Incident", "labels": ["prod"]})
-db.add_all([ops_mail, hook_ch, jira_ch])
+# AI triage (triage.md): the agent's channel + a profile switched on for the platform route, and
+# an OLD-style setup (a triage webhook in a policy's first step) so the "move it" card shows.
+agent_ch = Channel(name="ai triage", kind="webhook", secret="shs_demo_agent", config={
+    "url": "https://agent.example.com/triage", "events": ["triggered"],
+    "body_template": '{"incident_id": "{{incident_id}}", "title": "{{title}}", "alerts": "{{alerts_text}}", "history": "{{history}}"}'})
+old_agent_ch = Channel(name="dba triage bot", kind="webhook", secret="shs_demo_old", config={
+    "url": "https://dba-bot.example.com/in", "events": ["triggered"],
+    "body_template": '{"incident_id": "{{incident_id}}", "alerts": "{{alerts_text}}"}'})
+db.add_all([ops_mail, hook_ch, jira_ch, agent_ch, old_agent_ch])
+db.flush()
+agent_profile = TriageProfile(name="our agent", mode="webhook", channel_id=agent_ch.id)
+# The built-in engine (P4): a gateway with a cached tool list, and a profile that uses it.
+gateway = McpServer(name="ops gateway", url="https://mcp.example.com/mcp", auth_kind="bearer",
+                    auth_secret="demo", tools_cached_at=now() - dt.timedelta(hours=2),
+                    last_ok_at=now() - dt.timedelta(hours=2), tools_cache=[
+                        {"name": "prometheus_query", "description": "Run an instant PromQL query.",
+                         "input_schema": {"type": "object"}, "read_only": True},
+                        {"name": "loki_search", "description": "Search logs in Loki for a time range.",
+                         "input_schema": {"type": "object"}, "read_only": True},
+                        {"name": "k8s_rollout_restart", "description": "Restart a deployment.",
+                         "input_schema": {"type": "object"}, "read_only": False}])
+db.add_all([agent_profile, gateway])
+db.flush()
+db.add(TriageProfile(name="claude", mode="builtin", provider="anthropic", model="claude-opus-5-5",
+                     api_key="demo", effort="medium", max_jobs_per_hour=30, min_level="P2",
+                     instructions="We run on GKE; logs are in Loki.",
+                     tool_allowlist=["shorthop:get_incident", "shorthop:get_runbook", "shorthop:alert_history",
+                                     f"{gateway.id}:prometheus_query", f"{gateway.id}:loki_search"]))
 db.flush()
 policy = EscalationPolicy(name="platform on-call", team_id=team.id, repeat=1, steps=[
     {"delay_minutes": 0, "targets": [{"type": "user", "id": bob.id}, {"type": "channel", "id": hook_ch.id}]},
@@ -71,13 +99,14 @@ policy = EscalationPolicy(name="platform on-call", team_id=team.id, repeat=1, st
 ])
 db.add(policy)
 db.add(EscalationPolicy(name="databases on-call", team_id=dba.id, repeat=0, steps=[
-    {"delay_minutes": 0, "targets": [{"type": "team", "id": dba.id}]}]))
+    {"delay_minutes": 0, "targets": [{"type": "team", "id": dba.id}, {"type": "channel", "id": old_agent_ch.id}]}]))
 db.flush()
 db.add_all([
     Route(position=10, name="database", matchers=[{"name": "namespace", "value": "database", "isRegex": False, "isEqual": True}],
           team_id=team.id, escalation_policy_id=policy.id, group_by=["alertname", "instance"]),
     Route(position=20, name="platform", matchers=[{"name": "severity", "value": "critical|warning", "isRegex": True, "isEqual": True}],
-          team_id=team.id, escalation_policy_id=policy.id, group_by=["alertname", "namespace"]),
+          team_id=team.id, escalation_policy_id=policy.id, group_by=["alertname", "namespace"],
+          triage_profile_id=agent_profile.id),
     Route(position=30, name="everything else", matchers=[], group_by=["alertname"]),
 ])
 # Label rules: the general rule first, the exception below it (a later rule wins).
@@ -200,21 +229,60 @@ ops.add_note(crash.id, "ai-triage@example.com",
              "OOMKilled 4 times in 10 min (limit 128Mi, peak 131Mi) since image 3f2a1c rolled out "
              "at 09:12. Last time this was fixed by raising the memory limit to 256Mi. Next step: "
              "check the new image's memory use, or roll back.", kind="suggestion")
+# A runbook that began as an earlier suggestion, and two people's marks on today's one.
+sugg = db.query(TimelineEvent).filter(TimelineEvent.kind == "suggestion",
+                                      TimelineEvent.occurrence_id == crash.id).first()
+rb = Runbook(signature=crash.signature, alertname=crash.alertname, team_id=team.id, version=2,
+             title="Pod crash looping", updated_by="bob@example.com",
+             updated_at=now() - dt.timedelta(days=4), created_at=now() - dt.timedelta(days=12),
+             body="1. kubectl -n <ns> describe pod <pod> — look for OOMKilled in Last State.\n"
+                  "2. OOMKilled: raise resources.limits.memory (256Mi fixed it in October).\n"
+                  "3. Anything else: kubectl logs --previous, and check the last deploy.\n"
+                  "Dashboard: https://grafana.example.com/d/pods")
+db.add(rb)
+db.flush()
+db.add_all([
+    RunbookVersion(runbook_id=rb.id, version=1, title="Pod crash looping", edited_by="ada@example.com",
+                   edited_at=now() - dt.timedelta(days=12),
+                   body="kubectl logs --previous, and check the last deploy."),
+    RunbookVersion(runbook_id=rb.id, version=2, title=rb.title, body=rb.body, edited_by="bob@example.com",
+                   edited_at=rb.updated_at),
+    SuggestionMark(event_id=sugg.id, user_email="bob@example.com", verdict="right"),
+])
+db.commit()
+# Its triage job ran (the note above is the agent's answer); the others stay queued, since the
+# screenshot stack runs with the scheduler off.
+for job in db.query(TriageJob).filter(TriageJob.incident_id == crash.incident_id).all():
+    job.status, job.attempts, job.finished_at = "done", 1, now() - dt.timedelta(minutes=3)
+    job.model, job.tokens_in, job.tokens_out, job.cost = "claude-opus-5-5", 18400, 620, 0.0412
+    job.profile_name = "claude"
+    job.tool_calls = [
+        {"tool": "shorthop:get_runbook", "args": "{}", "ok": True, "ms": 12},
+        {"tool": "ops gateway:prometheus_query", "args": "{\"q\": \"kube_pod_container_status_restarts_total\"}", "ok": True, "ms": 340},
+        {"tool": "ops gateway:loki_search", "args": "{}", "ok": False, "ms": 20000, "error": "ops gateway: no answer within 20s"},
+        {"tool": "gateway__k8s_rollout_restart", "args": "{}", "ok": False, "ms": 0, "refused": True}]
+db.commit()
 
 
-def past(name, sig, fp, start, minutes, how="source", sev="warning", acked=None, cat=None, labels=None):
+def past(name, sig, fp, start, minutes, how="source", sev="warning", acked=None, cat=None, labels=None,
+         note=None):
     db.add(Occurrence(integration_id=prom.id, team_id=team.id, fingerprint=fp, signature=sig,
                       alertname=name, severity=sev, labels={"alertname": name, **(labels or {})},
                       signature_labels={"alertname": name, **(labels or {})}, annotations={},
                       started_at=start, last_seen_at=start, expires_at=start,
                       status="resolved", resolved_at=start + dt.timedelta(minutes=minutes),
-                      resolved_how=how, acked_at=acked, resolution_category=cat))
+                      resolved_how=how, acked_at=acked, resolution_category=cat,
+                      resolution_note=note, resolved_by="bob@example.com" if how == "manual" else None))
 
 
 for k in range(5):
     s = t - dt.timedelta(days=18 - k * 4, hours=k)
+    # Fixed by hand, with notes, and no runbook: Insight lists it as deserving one (P5).
     past("NodeNotReady", "demo-node", "demo-node-big", s, 25, how="manual", sev="critical",
-         acked=s + dt.timedelta(minutes=3 + k * 2), cat="restarted", labels={"node": "big"})
+         acked=s + dt.timedelta(minutes=3 + k * 2), cat="restarted", labels={"node": "big"},
+         note=["kubelet hung after a containerd upgrade; restarted kubelet",
+               "disk pressure: cleared old images with crictl rmi --prune",
+               "kubelet restarted again; it was the containerd bug"][k] if k < 3 else None)
     past("KubePodCrashLooping", crash.signature, f"demo-crash-{k}", s + dt.timedelta(minutes=2), 20,
          labels={"namespace": "service"})
 for k in range(9):  # flaps: one series, back within minutes, nobody acts

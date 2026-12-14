@@ -17,9 +17,9 @@ from ..core import enrich, matchers
 from ..db import SessionLocal
 from ..models import (
     Channel, EscalationPolicy, Incident, Inhibition, Integration, JiraIssue, LabelRule, Notification, Route,
-    Schedule, Team, TeamMember, User,
+    Schedule, Team, TeamMember, TriageJob, TriageProfile, User,
 )
-from .schemas import OccurrenceSchema
+from .schemas import OccurrenceSchema, RunbookSchema, SilenceStateSchema
 
 blp = Blueprint("paging", __name__, url_prefix="/api/v1",
                 description="Routing, escalation, channels, inhibitions, incidents and delivery")
@@ -214,6 +214,7 @@ class RouteSchema(Schema):
     escalation_policy_id = fields.Str(allow_none=True)
     group_by = fields.List(fields.Str())
     notify_resolved = fields.Bool()
+    triage_profile_id = fields.Str(allow_none=True)
     enabled = fields.Bool()
     created_at = fields.DateTime()
 
@@ -226,6 +227,7 @@ class RouteInSchema(_In):
     escalation_policy_id = fields.Str(load_default=None, allow_none=True)
     group_by = fields.List(fields.Str(), load_default=lambda: ["alertname"])
     notify_resolved = fields.Bool(load_default=True)
+    triage_profile_id = fields.Str(load_default=None, allow_none=True)
     enabled = fields.Bool(load_default=True)
 
 
@@ -236,6 +238,7 @@ def _route_fields(payload) -> dict:
         abort(422, message=f"group_by: not label names: {', '.join(bad)}")
     _check_ref(Team, payload.get("team_id"), "team")
     _check_ref(EscalationPolicy, payload.get("escalation_policy_id"), "escalation policy")
+    _check_ref(TriageProfile, payload.get("triage_profile_id"), "triage profile")
     for iid in payload.get("integration_ids") or []:
         _check_ref(Integration, iid, "integration")
     return payload
@@ -599,6 +602,10 @@ def delete_channel(channel_id):
                    for s in p.steps or [] for t in s.get("targets", []))]
     if used:
         abort(409, message=f"used by escalation policy(ies): {', '.join(used)}")
+    from ..triage import profiles_using_channel
+    in_triage = profiles_using_channel(db, row.id)
+    if in_triage:
+        abort(409, message=f"used by triage profile(s): {', '.join(in_triage)}")
     db.delete(row)
     db.commit()
     record(g.identity.name, "channel.delete", target=row.name)
@@ -768,6 +775,8 @@ class IncidentSchema(Schema):
     level_set_at = fields.DateTime(allow_none=True)
     # Set on list rows (one bulk lookup) and on the detail view.
     team_name = fields.Str(allow_none=True)
+    # Silenced right now — until when and by whom, shown like "acknowledged". Null if not.
+    silence = fields.Nested(SilenceStateSchema, allow_none=True, dump_default=None)
     open_alerts = fields.Method("_open")
     alert_count = fields.Method("_count")
 
@@ -789,10 +798,39 @@ class JiraIssueSchema(Schema):
         return len(obj.pending_comments or []) + (1 if obj.close_pending else 0)
 
 
+class TriageJobSchema(Schema):
+    id = fields.Str()
+    profile_name = fields.Str()
+    status = fields.Str()           # pending | done | failed | skipped | merged
+    why = fields.Str(allow_none=True)
+    # merged: the incident whose job carries this one's triage. Otherwise: the burst it covers.
+    merged_into_incident_id = fields.Str(allow_none=True)
+    merged_into_number = fields.Int(allow_none=True)
+    burst = fields.List(fields.Dict())
+    # Built-in runs (P4): what it cost and what it called (the evidence list).
+    model = fields.Str(allow_none=True)
+    tokens_in = fields.Int(allow_none=True)
+    tokens_out = fields.Int(allow_none=True)
+    cost = fields.Float(allow_none=True)
+    cut_short = fields.Bool()
+    tool_calls = fields.List(fields.Dict(), allow_none=True)
+    requested_by = fields.Str(allow_none=True)
+    attempts = fields.Int()
+    error = fields.Str(allow_none=True)
+    not_before = fields.DateTime()
+    created_at = fields.DateTime()
+    finished_at = fields.DateTime(allow_none=True)
+
+
 class IncidentDetailSchema(IncidentSchema):
     alerts = fields.List(fields.Nested(OccurrenceSchema))
     notifications = fields.List(fields.Nested(NotificationSchema))
     jira_issues = fields.List(fields.Nested(JiraIssueSchema))
+    triage_jobs = fields.List(fields.Nested(TriageJobSchema))
+    # How to fix it: the runbooks of its alerts' signatures (one per signature that has one).
+    runbooks = fields.List(fields.Nested(RunbookSchema))
+    # P5: the newest AI suggestion, shown beside "What fixed it?" with Right / Wrong.
+    latest_suggestion = fields.Dict(allow_none=True)
     route_name = fields.Str(allow_none=True)
     policy_name = fields.Str(allow_none=True)
 
@@ -814,12 +852,35 @@ class IncidentResolveSchema(_In):
 
 def _incident_detail(inc: Incident) -> Incident:
     silences = alert_ops.active_silences()
-    for o in inc.alerts:
-        o.silenced_by = alert_ops.silenced_by(o, silences)
+    alert_ops.with_silence_state(inc.alerts, silences)
+    inc.silence = alert_ops.silence_state(inc.alerts, silences)
     inc.notifications = db.scalars(select(Notification).where(
         Notification.incident_id == inc.id).order_by(Notification.created_at.desc())).all()
     inc.jira_issues = db.scalars(select(JiraIssue).where(
         JiraIssue.incident_id == inc.id).order_by(JiraIssue.created_at)).all()
+    inc.triage_jobs = db.scalars(select(TriageJob).where(
+        TriageJob.incident_id == inc.id).order_by(TriageJob.created_at.desc())).all()
+    for j in inc.triage_jobs:
+        j.merged_into_incident_id = j.merged_into_number = None
+        j.burst = []
+        if j.merged_into_id:
+            parent = db.get(TriageJob, j.merged_into_id)
+            host = db.get(Incident, parent.incident_id) if parent else None
+            if host is not None:
+                j.merged_into_incident_id, j.merged_into_number = host.id, host.number
+        elif len(j.incident_ids or []) > 1:
+            others = [db.get(Incident, i) for i in j.incident_ids if i != inc.id]
+            j.burst = [{"id": o.id, "number": o.number} for o in others if o is not None]
+    from .. import runbooks
+    found = runbooks.for_signatures(o.signature for o in inc.alerts)
+    inc.runbooks = [found[s] for s in dict.fromkeys(o.signature for o in inc.alerts) if s in found]
+    # The engine calls get_incident from the triage thread, outside any request.
+    from flask import has_app_context
+    who = getattr(getattr(g, "identity", None), "name", None) if has_app_context() else None
+    sugg = runbooks.latest_suggestion(inc, who)
+    if sugg:
+        sugg["at"] = sugg["at"].isoformat() if sugg["at"] else None
+    inc.latest_suggestion = sugg
     route = db.get(Route, inc.route_id) if inc.route_id else None
     policy = db.get(EscalationPolicy, inc.escalation_policy_id) if inc.escalation_policy_id else None
     team = db.get(Team, inc.team_id) if inc.team_id else None
@@ -860,8 +921,10 @@ def list_incidents(args):
     rows = db.scalars(stmt.order_by(order).limit(args["limit"])).all()
     tids = {i.team_id for i in rows if i.team_id}
     names = dict(db.execute(select(Team.id, Team.name).where(Team.id.in_(tids))).all()) if tids else {}
+    silences = alert_ops.active_silences()
     for i in rows:
         i.team_name = names.get(i.team_id)
+        i.silence = alert_ops.silence_state(i.alerts, silences)
     return rows
 
 
@@ -1003,21 +1066,46 @@ def add_incident_note(payload, incident_id):
     return _incident_detail(inc)
 
 
-class IncidentSnoozeSchema(_In):
-    minutes = fields.Int(required=True, validate=validate.Range(min=1, max=1440))
+class IncidentSilenceSchema(_In):
+    # Up to MAX_SILENCE_DAYS, like any silence — the service refuses longer with a 409.
+    minutes = fields.Int(required=True, validate=validate.Range(min=1))
     comment = fields.Str(load_default=None, allow_none=True, validate=validate.Length(max=2000))
+
+
+@blp.route("/incidents/<incident_id>/silence", methods=["POST"])
+@require("alerts:write")
+@blp.arguments(IncidentSilenceSchema)
+@blp.response(200, IncidentDetailSchema)
+def silence_incident(payload, incident_id):
+    """Silence this incident's alerts (its group labels) for `minutes`. Nothing about it is
+    sent while it lasts; escalation holds and resumes when it ends. An ordinary silence — on
+    the Silences page like any other. Returns the incident, now showing `silence`."""
+    _act(incidents.silence, incident_id, g.identity.name, payload["minutes"],
+         comment=payload.get("comment"))
+    record(g.identity.name, "incident.silence", target=incident_id, detail=f"{payload['minutes']} min")
+    return _incident_detail(incidents.get(incident_id))
+
+
+@blp.route("/incidents/<incident_id>/silence", methods=["DELETE"])
+@require("alerts:write")
+@blp.response(200, IncidentDetailSchema)
+def unsilence_incident(incident_id):
+    """End every silence covering this incident; escalation picks up where it was."""
+    ended = _act(incidents.unsilence, incident_id, g.identity.name)
+    for s_ in ended:
+        record(g.identity.name, "silence.expire", target=s_.id, detail=f"incident {incident_id}")
+    return _incident_detail(incidents.get(incident_id))
 
 
 @blp.route("/incidents/<incident_id>/snooze", methods=["POST"])
 @require("alerts:write")
-@blp.arguments(IncidentSnoozeSchema)
+@blp.arguments(IncidentSilenceSchema)
 def snooze_incident(payload, incident_id):
-    """Silence this incident's alerts (its group labels) for up to 24 h. Escalation holds and
-    resumes when the silence ends; the silence is on the Silences page like any other."""
-    s = _act(incidents.snooze, incident_id, g.identity.name, payload["minutes"],
-             comment=payload.get("comment"))
-    record(g.identity.name, "incident.snooze", target=incident_id, detail=f"{payload['minutes']} min")
-    return {"silence_id": s.id, "ends_at": s.ends_at.isoformat(), "matchers": s.matchers}
+    """The old name for POST …/silence, kept for app builds that still call it."""
+    s_ = _act(incidents.silence, incident_id, g.identity.name, payload["minutes"],
+              comment=payload.get("comment"))
+    record(g.identity.name, "incident.silence", target=incident_id, detail=f"{payload['minutes']} min")
+    return {"silence_id": s_.id, "ends_at": s_.ends_at.isoformat(), "matchers": s_.matchers}
 
 
 @blp.route("/levels")

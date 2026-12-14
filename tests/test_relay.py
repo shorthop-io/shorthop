@@ -114,6 +114,18 @@ def test_registering_push_signs_the_phone_in_at_the_relay(client, fake):
     assert body == {"push_token": push_token(1), "platform": "android", "label": "pixel"}
 
 
+def test_the_phone_learns_the_relay_installation_its_pages_carry(client, fake):
+    """The relay stamps its installation id on every push; pairing and every push-token
+    report hand the app the same id, so it can tell this server's pages from another's."""
+    _, tok = _admin()
+    code = client.post("/api/v1/devices/pair-codes", headers=bearer(tok)).json
+    r = client.post("/api/v1/devices/pair", json={"code": code["code"]})
+    assert r.json["installation_id"] == "11111111-2222-3333-4444-555555555555"
+    reg = client.put("/api/v1/devices/me/push", headers=bearer(r.json["token"]),
+                     json={"push_token": push_token(1)})
+    assert reg.json["installation_id"] == "11111111-2222-3333-4444-555555555555"
+
+
 def test_a_refused_phone_still_pairs_and_says_why(client, fake):
     fake.free = 0
     _, tok = _admin()
@@ -143,6 +155,21 @@ def test_page_through_the_relay_says_what_fired(client, fake):
     assert body["incident_id"] == "inc-123" and body["event"] == "triggered"
     assert body["title"] == "Firing: #7 DB primary down"
     assert "critical" in body["body"]
+
+
+def test_the_phones_prefs_for_this_shorthop_reach_the_relay(client, fake):
+    """The app sends its label, channel and loudness for this Shorthop with its push token;
+    every page through the relay carries them, and an app that sends none pages as before."""
+    _, tok = _admin()
+    dev_tok, reg = _phone(client, tok)
+    delivery.send_push(SessionLocal, reg.json["id"], _Inc(), "triggered")
+    assert not {"label", "channel_id", "interruption"} & set(fake.calls[-1][2])
+    client.put("/api/v1/devices/me/push", headers=bearer(dev_tok), json={
+        "push_token": push_token(1), "label": "live", "channel_id": "pages-live-loud",
+        "interruption": "time-sensitive"})
+    delivery.send_push(SessionLocal, reg.json["id"], _Inc(), "triggered")
+    body = fake.calls[-1][2]
+    assert (body["label"], body["channel_id"], body["interruption"]) == ("live", "pages-live-loud", "time-sensitive")
 
 
 def test_content_off_sends_only_the_incident_id(client, fake):

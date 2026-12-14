@@ -38,6 +38,7 @@ SPECS = {
     "slack_bot_token": ("SLACK_BOT_TOKEN", lambda: cfg.SLACK_BOT_TOKEN),
     "slack_app_token": ("SLACK_APP_TOKEN", lambda: cfg.SLACK_APP_TOKEN),
     "incident_levels": ("INCIDENT_LEVELS", lambda: _env_levels()),
+    "triage_builtin_enabled": ("TRIAGE_BUILTIN_ENABLED", lambda: cfg.TRIAGE_BUILTIN_ENABLED),
 }
 SECRET_KEYS = {"smtp_password", "relay_key", "slack_bot_token", "slack_app_token"}
 

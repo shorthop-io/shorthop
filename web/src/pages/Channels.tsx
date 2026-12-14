@@ -7,7 +7,8 @@ import { Empty, ErrorNotice, Field, ShowOnce } from "../components/ui";
 const MASK = "••••••";
 const EVENTS: WebhookEvent[] = ["triggered", "escalated", "resolved"];
 const VARIABLES = ["text", "headline", "title", "severity", "number", "incident_id", "url", "status", "verb", "event",
-  "summary", "description", "history", "alerts_text", "alert_count", "open_count", "acknowledged_by"];
+  "summary", "description", "history", "alerts_text", "alert_count", "open_count", "acknowledged_by",
+  "burst_text", "incident_count", "runbook_text"];
 
 interface Preset {
   key: string; label: string; url: string; method: "POST" | "PUT" | "PATCH";
@@ -34,9 +35,9 @@ const PRESETS: Preset[] = [
     template: '{"fields": {"project": {"key": "OPS"}, "issuetype": {"name": "Task"}, "summary": "{{headline}}", "description": "{{text}}"}}',
     events: ["triggered"], hint: "Opens one issue per incident — so only on 'triggered'. A webhook never learns the issue's key, so it cannot comment or close it: for that, use the Jira channel kind instead." },
   { key: "ai-triage", label: "AI triage agent", url: "", method: "POST", headers: [],
-    template: '{"incident_id": "{{incident_id}}", "title": "{{title}}", "severity": "{{severity}}", "url": "{{url}}", "alerts": "{{alerts_text}}", "history": "{{history}}"}',
+    template: '{"incident_id": "{{incident_id}}", "title": "{{title}}", "severity": "{{severity}}", "url": "{{url}}", "alerts": "{{alerts_text}}", "history": "{{history}}", "runbooks": "{{runbook_text}}", "burst": "{{burst_text}}"}',
     events: ["triggered"],
-    hint: "Your own agent: it investigates and writes back a note with kind \"suggestion\". Put this channel in the first escalation step. See docs/connect/ai-triage.md." },
+    hint: "Your own agent: it investigates and writes back a note with kind \"suggestion\". Then make an AI triage profile with this channel and switch it on per route. See docs/connect/ai-triage.md." },
 ];
 
 interface Draft {

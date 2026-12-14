@@ -12,7 +12,7 @@ from pathlib import Path
 from flask import Blueprint, Response, redirect, request, send_from_directory, url_for
 
 from . import config as cfg
-from . import google_oidc, ratelimit
+from . import oidc, ratelimit
 from .clientip import client_ip
 from .auth import begin_session, find_user_by_email, password_login, session_identity
 from .audit import record
@@ -50,7 +50,7 @@ details{{margin-top:20px}}summary{{color:var(--muted);cursor:pointer;font-size:.
 .err{{color:var(--err);margin:0 0 14px}}
 </style></head><body><main>
 <h1>Shorthop</h1><p>Alerts and on-call.</p>
-{error}{google}
+{error}{sso}
 <details{open}><summary>Sign in with a password (break-glass)</summary>
 <form method="post" action="{action}">
 <label for="email">Email</label><input id="email" name="email" type="email" autocomplete="username" required>
@@ -61,15 +61,16 @@ details{{margin-top:20px}}summary{{color:var(--muted);cursor:pointer;font-size:.
 
 
 def _login_page(error: str = "", next_path: str = "/") -> Response:
-    google = ""
-    if google_oidc.enabled():
-        google = (f'<a class="btn" href="{url_for("web.google_login", next=next_path)}">'
-                  "Sign in with Google</a>")
+    sso = ""
+    p = oidc.provider()
+    if p is not None:
+        sso = (f'<a class="btn" href="{escape(url_for(oidc.login_endpoint(), next=next_path))}">'
+               f"{escape(p.label)}</a>")
     html = _PAGE.format(
         # OX Agent: Cross-Site Scripting prevented — every interpolated value is HTML-escaped
         error=f'<p class="err" role="alert">{escape(error)}</p>' if error else "",
-        google=google,
-        open=" open" if not google or error else "",
+        sso=sso,
+        open=" open" if not sso or error else "",
         action=url_for("web.login"),
         next=escape(next_path),
     )
@@ -109,26 +110,52 @@ def login():
     return redirect(next_path)
 
 
+def _sso_begin():
+    if not oidc.enabled():
+        return redirect(url_for("web.login_form"))
+    try:
+        return redirect(oidc.begin(_safe_next(request.args.get("next", "/"))))
+    except oidc.SSOError as e:
+        return _login_page(str(e)), 503
+
+
+def _sso_finish():
+    p = oidc.provider()
+    action = f"login.{p.key if p else 'sso'}"
+    try:
+        email, next_path = oidc.complete(request.args)
+    except oidc.SSOError as e:
+        return _login_page(str(e)), 400
+    user = find_user_by_email(email)
+    if user is None:
+        record(email, action, status="error", detail="no such user")
+        return _login_page(f"{email} has no Shorthop account. Ask an admin to invite you."), 403
+    begin_session(user)
+    record(user.email, action)
+    return redirect(_safe_next(next_path))
+
+
+# Any OIDC provider (OIDC_ISSUER). Register <PUBLIC_URL>/auth/sso/callback at the provider.
+@web.get("/auth/sso")
+def sso_login():
+    return _sso_begin()
+
+
+@web.get("/auth/sso/callback")
+def sso_callback():
+    return _sso_finish()
+
+
+# The GOOGLE_* shortcut keeps its own paths: /auth/google/callback is the redirect URI already
+# registered on existing Google clients. Both pairs serve whichever provider is configured.
 @web.get("/auth/google")
 def google_login():
-    if not google_oidc.enabled():
-        return redirect(url_for("web.login_form"))
-    return redirect(google_oidc.begin(_safe_next(request.args.get("next", "/"))))
+    return _sso_begin()
 
 
 @web.get("/auth/google/callback")
 def google_callback():
-    try:
-        email, next_path = google_oidc.complete(request.args)
-    except google_oidc.GoogleAuthError as e:
-        return _login_page(str(e)), 400
-    user = find_user_by_email(email)
-    if user is None:
-        record(email, "login.google", status="error", detail="no such user")
-        return _login_page(f"{email} has no Shorthop account. Ask an admin to invite you."), 403
-    begin_session(user)
-    record(user.email, "login.google")
-    return redirect(_safe_next(next_path))
+    return _sso_finish()
 
 
 @web.post("/logout")

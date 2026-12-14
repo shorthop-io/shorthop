@@ -6,9 +6,11 @@ What it does
     Every change — from Slack, the web, the phone or MCP — redraws it, and says what happened
     in the message's thread ("Acknowledged by ann@…", "Escalated — step 2: …").
   * Buttons on it: Acknowledge · Resolve… · Level ▾ · Move team… · More ▾ (Escalate now,
-    Add responder…, Snooze…, Add note…, Open in Shorthop). A resolved one keeps "What fixed
-    it?" and "Add note".
-  * A slash command, `/shorthop`: oncall, incidents, ack/resolve/level/escalate/snooze <#>.
+    Add responder…, Silence… / End silence, Add note…, Open in Shorthop). A resolved one keeps
+    "What fixed it?", "Add note" and Silence… (a flapping one). A silenced incident says until
+    when and by whom.
+  * A slash command, `/shorthop`: oncall, incidents, ack/resolve/level/escalate/silence/
+    unsilence <#> (`snooze` still works as the old name for silence).
 
 How it connects — SOCKET MODE
   Shorthop opens an OUTBOUND WebSocket to Slack with the app-level token (xapp-…); clicks and
@@ -144,18 +146,9 @@ _STATUS = {"triggered": (":red_circle:", "Triggered"),
            "resolved": (":large_green_circle:", "Resolved")}
 
 
-def _silenced_until(inc: Incident) -> dt.datetime | None:
-    open_alerts = [o for o in inc.alerts if o.resolved_at is None]
-    if not open_alerts:
-        return None
-    silences = alert_ops.active_silences()
-    ends = []
-    for o in open_alerts:
-        hit = [aware(s.ends_at) for s in silences if s.id in alert_ops.silenced_by(o, silences)]
-        if not hit:
-            return None     # one live alert = not silenced
-        ends.append(max(hit))
-    return min(ends)
+def _silence(inc: Incident) -> dict | None:
+    """The incident's silence state (alerts.silence_state): until when and by whom."""
+    return alert_ops.silence_state(inc.alerts, alert_ops.active_silences())
 
 
 def render(inc: Incident) -> tuple[str, list[dict]]:
@@ -186,10 +179,12 @@ def render(inc: Incident) -> tuple[str, list[dict]]:
     if inc.status == "triggered" and inc.next_step_at:
         blocks[1]["elements"].append({"type": "mrkdwn",
                                       "text": f"next escalation {_when(inc.next_step_at)}"})
-    silenced = _silenced_until(inc) if inc.resolved_at is None else None
+    silenced = _silence(inc)
     if silenced:
-        blocks.append({"type": "context", "elements": [{"type": "mrkdwn",
-                       "text": f":zzz: Silenced until {_when(silenced)} — escalation is on hold"}]})
+        what = ("nothing is sent and escalation is on hold" if inc.resolved_at is None
+                else "if it flaps back, nobody is paged")
+        blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": _esc(
+            f"Silenced until {_when(silenced['until'])} by {silenced['by']} — {what}")[:MAX_TEXT]}]})
     if inc.reassigned_at:
         blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": _esc(
             f"Moved by {inc.reassigned_by} {inc.reassign_note or ''}".strip())[:MAX_TEXT]}]})
@@ -214,6 +209,11 @@ def render(inc: Incident) -> tuple[str, list[dict]]:
     if hist:
         blocks.append({"type": "context", "elements": [{"type": "mrkdwn",
                        "text": ":books: " + _esc(hist)[:MAX_TEXT]}]})
+    from . import runbooks   # how to fix it, as the team wrote it (triage.md P3)
+    books = runbooks.for_signatures(o.signature for o in inc.alerts)
+    for rb in list(books.values())[:3]:
+        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": (
+            f":blue_book: *Runbook — {_esc(rb.title)}*\n" + _esc(rb.body))[:MAX_TEXT]}})
 
     blocks.append(_actions(inc))
     text = f"[{status}] #{inc.number} {inc.title}" + (f" ({inc.level})" if inc.level else "")
@@ -226,12 +226,16 @@ def _option(text: str, value: str) -> dict:
 
 def _actions(inc: Incident) -> dict:
     iid = inc.id
+    silenced = _silence(inc) is not None
     if inc.resolved_at is not None:
         elements = [
             {"type": "button", "action_id": "sh_resolve", "value": iid,
              "text": {"type": "plain_text", "text": "What fixed it?"}},
             {"type": "button", "action_id": "sh_note", "value": iid,
              "text": {"type": "plain_text", "text": "Add note"}},
+            # Flapping: a resolved incident is silenced so the next flap pages nobody.
+            {"type": "button", "action_id": "sh_unsilence" if silenced else "sh_silence", "value": iid,
+             "text": {"type": "plain_text", "text": "End silence" if silenced else "Silence…"}},
         ]
         if _url(inc):
             elements.append({"type": "button", "action_id": "sh_open", "url": _url(inc),
@@ -258,7 +262,8 @@ def _actions(inc: Incident) -> dict:
     if inc.status == "triggered" and inc.next_step_at:
         more.append(_option("Escalate now", f"escalate|{iid}"))
     more += [_option("Add responder…", f"responder|{iid}"),
-             _option("Snooze…", f"snooze|{iid}"),
+             _option("End silence" if silenced else "Silence…",
+                     f"{'unsilence' if silenced else 'silence'}|{iid}"),
              _option("Add note…", f"note|{iid}")]
     if _url(inc):
         o = _option("Open in Shorthop", f"open|{iid}")
@@ -562,21 +567,22 @@ def _responder_modal(inc: Incident) -> dict:
     ])
 
 
-_SNOOZES = [("30 minutes", 30), ("1 hour", 60), ("2 hours", 120), ("4 hours", 240),
-            ("8 hours", 480), ("24 hours", 1440)]
+_SILENCES = [("30 minutes", 30), ("1 hour", 60), ("2 hours", 120), ("4 hours", 240),
+             ("8 hours", 480), ("1 day", 1440), ("3 days", 4320), ("1 week", 10080)]
 
 
-def _snooze_modal(inc: Incident) -> dict:
+def _silence_modal(inc: Incident) -> dict:
     m = incidents.snooze_matchers(inc)
     shown = ", ".join(f"{x['name']}={x['value']}" for x in m) or "(nothing to silence on)"
-    return _modal("sh_snooze", inc, "Snooze incident", "Snooze", [
-        _input("minutes", "For", _select("v", [_option(a, str(b)) for a, b in _SNOOZES], "How long",
+    opts = [(a, b) for a, b in _SILENCES if b <= cfg.MAX_SILENCE_DAYS * 1440]
+    return _modal("sh_silence", inc, "Silence incident", "Silence", [
+        _input("minutes", "For", _select("v", [_option(a, str(b)) for a, b in opts], "How long",
                                          initial="60")),
-        _input("comment", "Why", _text("v", initial=f"snoozed incident #{inc.number} from Slack"),
+        _input("comment", "Why", _text("v"), optional=True,
                hint="The next person needs to know why this is quiet."),
         {"type": "context", "elements": [{"type": "mrkdwn",
-         "text": f"Silences alerts matching `{_esc(shown)[:500]}` — escalation holds and resumes "
-                 "when the silence ends."}]},
+         "text": f"Silences alerts matching `{_esc(shown)[:500]}` — nothing is sent while it lasts, "
+                 "escalation holds and resumes when the silence ends."}]},
     ])
 
 
@@ -588,7 +594,7 @@ def _note_modal(inc: Incident) -> dict:
 
 
 _MODALS = {"resolve": _resolve_modal, "move": _move_modal, "responder": _responder_modal,
-           "snooze": _snooze_modal, "note": _note_modal}
+           "silence": _silence_modal, "snooze": _silence_modal, "note": _note_modal}
 
 
 def _open_modal(payload: dict, kind: str, inc: Incident) -> None:
@@ -620,7 +626,9 @@ def handle_block_action(payload: dict) -> None:
         user = _who(payload)
         _need(user, "alerts:write")
         inc = incidents.get(iid)
-        if verb in ("resolve", "move", "responder", "snooze", "note"):
+        if verb == "snooze":
+            verb = "silence"      # a message drawn before the rename
+        if verb in ("resolve", "move", "responder", "silence", "note"):
             _open_modal(payload, verb, inc)          # trigger_id is good for 3 s: open first
             ACTIONS.labels(verb, "modal").inc()
             return
@@ -630,6 +638,8 @@ def handle_block_action(payload: dict) -> None:
             incidents.set_level(iid, user.email, level)
         elif verb == "escalate":
             incidents.escalate_now(iid, user.email)
+        elif verb == "unsilence":
+            incidents.unsilence(iid, user.email)
         else:
             return
         record(user.email, f"incident.{verb}", target=iid, detail="via Slack")
@@ -669,7 +679,9 @@ def handle_view_submission(payload: dict) -> dict | None:
     iid = view.get("private_metadata", "")
     state = (view.get("state") or {}).get("values") or {}
     verb = cb.removeprefix("sh_")
-    first_block = {"resolve": "note", "move": "team", "responder": "user", "snooze": "comment",
+    if verb == "snooze":
+        verb = "silence"          # a modal opened before the rename
+    first_block = {"resolve": "note", "move": "team", "responder": "user", "silence": "comment",
                    "note": "note"}.get(verb, "note")
 
     def err(text: str, block: str = first_block) -> dict:
@@ -690,9 +702,9 @@ def handle_view_submission(payload: dict) -> dict | None:
                 return err("Choose one person or one schedule", "user")
             incidents.add_responder(iid, user.email, user_id=uid, schedule_id=sid,
                                     note=_value(state, "note"))
-        elif verb == "snooze":
-            incidents.snooze(iid, user.email, int(_value(state, "minutes") or 60),
-                             comment=_value(state, "comment"))
+        elif verb == "silence":
+            incidents.silence(iid, user.email, int(_value(state, "minutes") or 60),
+                              comment=_value(state, "comment"))
         elif verb == "note":
             incidents.add_note(iid, user.email, _value(state, "note") or "")
         else:
@@ -717,9 +729,18 @@ HELP = (f"*{cfg.SLACK_COMMAND}* — Shorthop in Slack\n"
         f"• `{cfg.SLACK_COMMAND} incidents` — open incidents\n"
         f"• `{cfg.SLACK_COMMAND} show 42` — post incident #42 here, with its buttons\n"
         f"• `{cfg.SLACK_COMMAND} ack 42` · `resolve 42 [what fixed it]` · `level 42 P1` · "
-        f"`escalate 42` · `snooze 42 2h` · `note 42 text`")
+        f"`escalate 42` · `silence 42 2h` (up to {cfg.MAX_SILENCE_DAYS}d) · `unsilence 42` · `note 42 text`")
 
-_DURATION = re.compile(r"^(\d{1,4})\s*(m|min|h|hr|hours?)?$", re.I)
+_DURATION = re.compile(r"^(\d{1,5})\s*(m|mins?|minutes?|h|hrs?|hours?|d|days?|w|weeks?)?$", re.I)
+_UNIT_MINUTES = {"m": 1, "h": 60, "d": 1440, "w": 10080}
+
+
+def _minutes(text: str) -> int | None:
+    """`30m`, `2h` (the default unit), `3d`, `1w` → minutes; None if it is not a duration."""
+    m = _DURATION.match(text.strip())
+    if not m:
+        return None
+    return int(m.group(1)) * _UNIT_MINUTES[(m.group(2) or "h")[0].lower()]
 
 
 def _by_number(text: str) -> Incident:
@@ -880,13 +901,17 @@ def handle_command(payload: dict) -> dict:
         elif sub == "escalate":
             incidents.escalate_now(inc.id, user.email)
             done = "escalated — the next step runs now"
-        elif sub == "snooze":
-            m = _DURATION.match(rest[1] if len(rest) > 1 else "1h")
-            if not m:
-                return reply("For how long? e.g. `snooze 42 30m` or `snooze 42 2h`")
-            minutes = int(m.group(1)) * (60 if (m.group(2) or "h").lower().startswith("h") else 1)
-            incidents.snooze(inc.id, user.email, minutes, comment=" ".join(rest[2:]) or None)
-            done = f"snoozed for {rest[1] if len(rest) > 1 else '1h'}"
+        elif sub in ("silence", "snooze", "mute"):
+            minutes = _minutes(rest[1] if len(rest) > 1 else "1h")
+            if not minutes:
+                return reply(f"For how long? e.g. `{sub} 42 30m`, `{sub} 42 2h` or `{sub} 42 3d`")
+            incidents.silence(inc.id, user.email, minutes, comment=" ".join(rest[2:]) or None)
+            done = f"silenced for {alert_ops.span_text(minutes)}"
+            sub = "silence"
+        elif sub in ("unsilence", "unmute"):
+            incidents.unsilence(inc.id, user.email)
+            done = "no longer silenced — escalation picks up where it was"
+            sub = "unsilence"
         elif sub == "note":
             incidents.add_note(inc.id, user.email, " ".join(rest[1:]))
             done = "noted"

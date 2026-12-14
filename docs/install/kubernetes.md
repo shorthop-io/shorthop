@@ -18,7 +18,8 @@ kubectl -n shorthop create secret generic shorthop \
   --from-literal=POSTGRES_PASSWORD='the database password'
 ```
 
-Optional keys in the same Secret: `RELAY_KEY`, `SMTP_PASSWORD`, `GOOGLE_CLIENT_SECRET`,
+Optional keys in the same Secret: `RELAY_KEY`, `SMTP_PASSWORD`, `OIDC_CLIENT_SECRET` (or
+`GOOGLE_CLIENT_SECRET`),
 `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `METRICS_TOKEN`.
 
 ## 2. Values
@@ -58,6 +59,27 @@ kubectl -n shorthop exec -it deploy/shorthop -- python -m app.cli admin you@exam
 ```
 
 The second command sets the first admin's password.
+
+## Single sign-on (optional)
+
+Register Shorthop as a **confidential** OpenID Connect client at your identity provider
+(Authentik, Keycloak, Okta, Entra ID, Google …) with the redirect URI
+`<PUBLIC_URL>/auth/sso/callback`, put the client secret in the Secret as
+`OIDC_CLIENT_SECRET`, and add:
+
+```yaml
+env:
+  OIDC_ISSUER: https://auth.example.com/application/o/shorthop/
+  OIDC_CLIENT_ID: shorthop
+  OIDC_REDIRECT_URL: https://oncall.internal.example.com/auth/sso/callback
+  OIDC_BUTTON_LABEL: Sign in with Example SSO   # optional
+  OIDC_ALLOWED_DOMAINS: example.com             # optional
+```
+
+People must be invited first: single sign-on proves who someone is, and Shorthop's users list
+decides whether they get in. The password sign-in keeps working. For Google alone you can
+instead set `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` (redirect URI
+`<PUBLIC_URL>/auth/google/callback`). Every setting: [Configuration](../configuration.md#single-sign-on).
 
 ## Replicas
 

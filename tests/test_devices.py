@@ -62,6 +62,62 @@ def test_push_token_validation_and_routing(client, monkeypatch):
     assert kinds == ["email", "push"] and sent and sent[0][1] == "triggered"
 
 
+def test_a_direct_push_names_this_server(client, monkeypatch):
+    """No relay: the page carries the server's public address as its installation, the same
+    value pairing handed the app."""
+    from app import config as cfg
+    monkeypatch.setattr(cfg, "PUBLIC_API_URL", "https://oncall.example.com")
+    admin = make_user(email="boss@example.com", role="admin")
+    tok = make_token(admin, ["admin"])
+    _, r = _pair(client, tok)
+    assert r.json["installation_id"] == "url:https://oncall.example.com"
+    client.put("/api/v1/devices/me/push", headers=bearer(r.json["token"]), json={"push_token": PUSH})
+    sent = []
+
+    class Resp:
+        status_code = 200
+
+        def json(self):
+            return {"data": {"status": "ok"}}
+    monkeypatch.setattr(delivery.requests, "post", lambda url, json, **k: sent.append(json) or Resp())
+    monkeypatch.setattr(delivery, "_history_line", lambda inc: "")
+
+    class Inc:
+        number, title, severity, alerts, id = 1, "X", "", [], "i"
+        reassigned_at = None
+    delivery.send_push(SessionLocal, SessionLocal.scalar(select(Device)).id, Inc(), "triggered")
+    assert sent[0]["data"] == {"incident_id": "i", "event": "triggered",
+                               "installation": "url:https://oncall.example.com"}
+
+
+def test_a_direct_push_follows_the_phones_prefs_for_this_shorthop(client, monkeypatch):
+    admin = make_user(email="boss@example.com", role="admin")
+    tok = make_token(admin, ["admin"])
+    _, r = _pair(client, tok)
+    dev = bearer(r.json["token"])
+    for bad in ({"channel_id": "../x"}, {"label": "a\nb"}, {"interruption": "critical"}):
+        assert client.put("/api/v1/devices/me/push", headers=dev, json={"push_token": PUSH, **bad}).status_code == 422
+    client.put("/api/v1/devices/me/push", headers=dev, json={
+        "push_token": PUSH, "label": "lab", "channel_id": "pages-lab-quiet", "interruption": "passive"})
+    sent = []
+
+    class Resp:
+        status_code = 200
+
+        def json(self):
+            return {"data": {"status": "ok"}}
+    monkeypatch.setattr(delivery.requests, "post", lambda url, json, **k: sent.append(json) or Resp())
+    monkeypatch.setattr(delivery, "_history_line", lambda inc: "")
+
+    class Inc:
+        number, title, severity, alerts, id = 1, "X", "", [], "i"
+        reassigned_at = None
+    delivery.send_push(SessionLocal, SessionLocal.scalar(select(Device)).id, Inc(), "triggered")
+    m = sent[0]
+    assert m["title"].startswith("lab · ") and m["channelId"] == "pages-lab-quiet"
+    assert m["interruptionLevel"] == "passive" and "sound" not in m
+
+
 def test_device_not_registered_drops_the_push_token(client, monkeypatch):
     admin = make_user(email="boss@example.com", role="admin")
     tok = make_token(admin, ["admin"])

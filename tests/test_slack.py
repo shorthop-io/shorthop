@@ -332,6 +332,34 @@ def test_snooze_silences_the_incident_group_for_the_chosen_time(client, setup, f
     assert s.created_by == "ann@example.com"
 
 
+def test_silence_from_slack_is_shown_and_can_be_ended(client, setup, fake):
+    fake.users["U0ANN"] = {"email": "ann@example.com"}
+    iid = _fire(client, setup)
+    # the new modal, longer than the old 24 h cap
+    assert slack.handle_view_submission(_submit("sh_silence", iid, {"minutes": "4320", "comment": None})) is None
+    s = SessionLocal.scalars(select(Silence)).one()
+    assert dt.timedelta(days=2, hours=23) < s.ends_at - s.starts_at <= dt.timedelta(days=3)
+    text, blocks = slack.render(_inc(iid))
+    flat = str(blocks)
+    assert "Silenced until" in flat and "by ann@example.com" in flat
+    more = next(e for b in blocks if b.get("type") == "actions" for e in b["elements"]
+                if e.get("action_id") == "sh_more")
+    assert any(o["value"] == f"unsilence|{iid}" for o in more["options"])
+    slack.handle_block_action(_click("sh_more", f"unsilence|{iid}"))
+    SessionLocal.expire_all()
+    assert slack.render(_inc(iid))[1] and "Silenced until" not in str(slack.render(_inc(iid))[1])
+
+
+def test_old_snooze_modal_and_command_still_silence(client, setup, fake):
+    fake.users["U0ANN"] = {"email": "ann@example.com"}
+    iid = _fire(client, setup)
+    assert slack.handle_view_submission(_submit("sh_snooze", iid, {"minutes": "60", "comment": None})) is None
+    assert _cmd("unsilence 1")["text"].startswith("#1 no longer silenced")
+    assert _cmd("silence 1 2d")["text"] == "#1 silenced for 2 days."
+    assert _cmd("snooze 1 30m")["text"] == "#1 silenced for 30 min."
+    assert "For how long" in _cmd("silence 1 whenever")["text"]
+
+
 def test_add_responder_pages_by_slack_dm(client, setup, fake):
     fake.users["U0ANN"] = {"email": "ann@example.com"}
     fake.users["U0BOB"] = {"email": "bob@example.com"}
@@ -416,7 +444,7 @@ def test_new_incident_api_actions(client, setup, outbox):  # noqa: F811
     r = client.post(f"/api/v1/incidents/{iid}/snooze", headers=h, json={"minutes": 30})
     assert r.status_code == 200 and r.json["silence_id"]
     assert client.post(f"/api/v1/incidents/{iid}/snooze", headers=h,
-                       json={"minutes": 3000}).status_code == 422
+                       json={"minutes": 31 * 1440}).status_code == 409
     r = client.post(f"/api/v1/incidents/{iid}/responders", headers=h, json={"user_id": setup["bob"].id})
     assert r.status_code == 200
     assert any(n["target"].endswith("(added by boss@example.com)") for n in r.json["notifications"])

@@ -58,6 +58,7 @@ class SettingsInSchema(Schema):
     slack_bot_token = fields.Str(allow_none=True, validate=validate.Length(max=300))
     slack_app_token = fields.Str(allow_none=True, validate=validate.Length(max=300))
     incident_levels = fields.List(fields.Dict(), allow_none=True)
+    triage_builtin_enabled = fields.Bool(allow_none=True)
 
 
 class SmtpTestSchema(Schema):

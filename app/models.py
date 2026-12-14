@@ -19,6 +19,7 @@ import uuid
 from sqlalchemy import (
     Boolean,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -288,6 +289,84 @@ class TimelineEvent(Base):
     occurrence: Mapped[Occurrence] = relationship(back_populates="events")
 
 
+class McpServer(Base):
+    """An MCP server the built-in triage engine may call (triage.md P4): a gateway is one entry,
+    a set of direct servers is several. Streamable HTTP only (Shorthop is a server, not a laptop:
+    no stdio). Which of its tools a profile may use is the profile's allowlist."""
+
+    __tablename__ = "mcp_servers"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    name: Mapped[str] = mapped_column(String(100), unique=True)
+    url: Mapped[str] = mapped_column(String(500))
+    auth_kind: Mapped[str] = mapped_column(String(10), default="none")   # none | bearer | header
+    auth_header_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    auth_secret: Mapped[str | None] = mapped_column(String(1000), nullable=True)  # write-only
+    tools_cache: Mapped[list | None] = mapped_column(JSONType, nullable=True)
+    tools_cached_at: Mapped[dt.datetime | None] = mapped_column(TS, nullable=True)
+    last_ok_at: Mapped[dt.datetime | None] = mapped_column(TS, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[dt.datetime] = mapped_column(TS, default=now)
+
+
+class Runbook(Base):
+    """How to fix an alert, written by the people who fix it (triage.md, P3). One per alert
+    SIGNATURE — "the same fault, on any instance" — so it follows the alert the way history does.
+
+    Shown above the timeline on every occurrence, in Slack, over MCP, and FIRST in an AI triage
+    agent's context. Editing needs `alerts:write` on the alert's team (any `alerts:write` when the
+    alert has no team): knowledge must be cheap to write or nobody writes it. Every save is a new
+    RunbookVersion, so an edit is never lost.
+    """
+
+    __tablename__ = "runbooks"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    signature: Mapped[str] = mapped_column(String(64), unique=True)
+    alertname: Mapped[str] = mapped_column(String(200), default="")
+    team_id: Mapped[str | None] = mapped_column(
+        ForeignKey("teams.id", ondelete="SET NULL"), nullable=True
+    )
+    title: Mapped[str] = mapped_column(String(200), default="")
+    body: Mapped[str] = mapped_column(Text, default="")
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    # Set when the text began as an AI suggestion that a person promoted (timeline_events.id).
+    source_event_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    updated_by: Mapped[str] = mapped_column(String(254), default="")
+    updated_at: Mapped[dt.datetime] = mapped_column(TS, default=now)
+    created_at: Mapped[dt.datetime] = mapped_column(TS, default=now)
+
+
+class RunbookVersion(Base):
+    """Every saved text of a runbook, newest = the runbook itself."""
+
+    __tablename__ = "runbook_versions"
+    __table_args__ = (UniqueConstraint("runbook_id", "version", name="uq_runbook_version"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    runbook_id: Mapped[str] = mapped_column(ForeignKey("runbooks.id", ondelete="CASCADE"), index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    title: Mapped[str] = mapped_column(String(200), default="")
+    body: Mapped[str] = mapped_column(Text, default="")
+    edited_by: Mapped[str] = mapped_column(String(254), default="")
+    edited_at: Mapped[dt.datetime] = mapped_column(TS, default=now)
+
+
+class SuggestionMark(Base):
+    """A person saying an AI suggestion was right or wrong — one mark per person per suggestion,
+    changeable. The only honest measure of whether triage is any use (Insight)."""
+
+    __tablename__ = "suggestion_marks"
+    __table_args__ = (UniqueConstraint("event_id", "user_email", name="uq_suggestion_mark"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    event_id: Mapped[int] = mapped_column(ForeignKey("timeline_events.id", ondelete="CASCADE"), index=True)
+    user_email: Mapped[str] = mapped_column(String(254))
+    verdict: Mapped[str] = mapped_column(String(10))   # right | wrong
+    created_at: Mapped[dt.datetime] = mapped_column(TS, default=now)
+
+
 class Silence(Base):
     """Matchers in Alertmanager's shape, so a silence written against Alertmanager reads
     the same here: [{"name": "alertname", "value": "X", "isRegex": false, "isEqual": true}].
@@ -380,8 +459,103 @@ class Route(Base):
     group_by: Mapped[list] = mapped_column(JSONType, default=lambda: ["alertname"])
     # Tell the targets again when the incident resolves.
     notify_resolved: Mapped[bool] = mapped_column(Boolean, default=True)
+    # AI triage for incidents this route opens (triage.md). NULL = off. Alert text leaves for
+    # the profile's agent, so it is a per-route choice.
+    triage_profile_id: Mapped[str | None] = mapped_column(
+        ForeignKey("triage_profiles.id", ondelete="SET NULL"), nullable=True
+    )
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[dt.datetime] = mapped_column(TS, default=now)
+
+
+class TriageProfile(Base):
+    """HOW an incident is triaged (triage.md). Routes point at a profile by name.
+
+    mode=webhook: the incident is POSTed to `channel_id` (a webhook channel) and the operator's
+    own agent writes back a suggestion note. mode=builtin (P4) runs the agent in Shorthop.
+    """
+
+    __tablename__ = "triage_profiles"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    name: Mapped[str] = mapped_column(String(200), unique=True)
+    mode: Mapped[str] = mapped_column(String(20), default="webhook")
+    channel_id: Mapped[str | None] = mapped_column(
+        ForeignKey("channels.id", ondelete="SET NULL"), nullable=True
+    )
+    # P2 — the burst (core/triage_context.py). A job waits `collection_window_s` for the storm to
+    # land; each merge moves that a little later, never past `max_window_s` after it was queued.
+    collection_window_s: Mapped[int] = mapped_column(Integer, default=60)
+    max_window_s: Mapped[int] = mapped_column(Integer, default=180)
+    # Labels whose shared value joins two incidents into one burst. NULL = the defaults.
+    merge_labels: Mapped[list | None] = mapped_column(JSONType, nullable=True)
+    # related_alerts co-fire ratio that joins two incidents. 0 = history is not used.
+    related_threshold: Mapped[float] = mapped_column(Float, default=0.5)
+    # P4 — mode "builtin": Shorthop runs the agent (app/triage_engine.py).
+    provider: Mapped[str | None] = mapped_column(String(30), nullable=True)  # anthropic | openai_compatible
+    model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    base_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    api_key: Mapped[str | None] = mapped_column(String(500), nullable=True)   # write-only over the API
+    effort: Mapped[str | None] = mapped_column(String(10), nullable=True)      # low | medium | high
+    # "shorthop:<tool>" or "<mcp_server_id>:<tool>". Checked by Shorthop on EVERY call: the model
+    # cannot call what is not on this list, whatever it is told.
+    tool_allowlist: Mapped[list | None] = mapped_column(JSONType, nullable=True)
+    instructions: Mapped[str | None] = mapped_column(Text, nullable=True)     # the operator's own
+    max_turns: Mapped[int] = mapped_column(Integer, default=8)
+    max_wall_s: Mapped[int] = mapped_column(Integer, default=180)
+    max_jobs_per_hour: Mapped[int] = mapped_column(Integer, default=30)
+    min_level: Mapped[str | None] = mapped_column(String(20), nullable=True)  # do not triage below
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[dt.datetime] = mapped_column(TS, default=now)
+
+
+class TriageJob(Base):
+    """One triage of an incident (later: of a burst of incidents, `incident_ids`).
+
+    Written in the transaction that opens the incident; worked by the triage loop with
+    `SKIP LOCKED`, apart from the dispatch loop, so a slow or failing agent can never delay a
+    page. pending → done | failed | skipped. An incident that joined someone else's burst gets a
+    row of its own with status `merged` and `merged_into_id`, so every incident can say where
+    its triage is, and the primary can change by swapping two rows' `incident_id`.
+    """
+
+    __tablename__ = "triage_jobs"
+    __table_args__ = (Index("ix_triage_job_due", "status", "not_before"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    incident_id: Mapped[str] = mapped_column(
+        ForeignKey("incidents.id", ondelete="CASCADE"), index=True
+    )
+    profile_id: Mapped[str | None] = mapped_column(
+        ForeignKey("triage_profiles.id", ondelete="SET NULL"), nullable=True
+    )
+    profile_name: Mapped[str] = mapped_column(String(200), default="")  # survives a delete
+    incident_ids: Mapped[list] = mapped_column(JSONType, default=list)
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+    merged_into_id: Mapped[str | None] = mapped_column(
+        ForeignKey("triage_jobs.id", ondelete="SET NULL"), nullable=True
+    )
+    why: Mapped[str | None] = mapped_column(Text, nullable=True)   # why it joined the burst
+    # P4 — what a built-in run did and cost. `tool_calls` is the evidence list: every call made,
+    # with its outcome, recorded by Shorthop (never taken from the model's own account).
+    model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    tokens_in: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tokens_out: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cost: Mapped[float | None] = mapped_column(Float, nullable=True)   # USD estimate; None = unknown
+    tool_calls: Mapped[list | None] = mapped_column(JSONType, nullable=True)
+    cut_short: Mapped[bool] = mapped_column(Boolean, default=False)
+    requested_by: Mapped[str | None] = mapped_column(String(254), nullable=True)  # "Run triage now"
+    # P5 — an UPDATE: the burst grew after this job's original note was written. At most one
+    # update per original job (triage.md P5).
+    update_of_id: Mapped[str | None] = mapped_column(
+        ForeignKey("triage_jobs.id", ondelete="SET NULL"), nullable=True
+    )
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)   # what a builtin run wrote
+    not_before: Mapped[dt.datetime] = mapped_column(TS, default=now)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[dt.datetime] = mapped_column(TS, default=now)
+    finished_at: Mapped[dt.datetime | None] = mapped_column(TS, nullable=True)
 
 
 class Incident(Base):
@@ -695,6 +869,12 @@ class Device(Base):
     # emailed the owner + admins about it (once per warning).
     relay_signs_out_at: Mapped[dt.datetime | None] = mapped_column(TS, nullable=True)
     relay_stale_notified_at: Mapped[dt.datetime | None] = mapped_column(TS, nullable=True)
+    # How the phone wants THIS Shorthop's pages — one app is paired with several: a short name
+    # leading the title ("live · …"), the Android channel the app made for it, the iOS
+    # interruption level. Sent with the push token; NULL = as before.
+    push_label: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    push_channel: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    push_interruption: Mapped[str | None] = mapped_column(String(20), nullable=True)
 
     user: Mapped[User] = relationship()
 

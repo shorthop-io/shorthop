@@ -32,14 +32,31 @@ const alerts = await (await fetch(`${BASE}/api/v1/alerts`, { headers: { cookie }
 const incs = await (await fetch(`${BASE}/api/v1/incidents`, { headers: { cookie } })).json();
 const scheds = await (await fetch(`${BASE}/api/v1/schedules`, { headers: { cookie } })).json();
 const crash = alerts.find((a) => a.alertname === "KubePodCrashLooping");
+// An incident whose triage joined another incident's burst (AI triage P2).
+let mergedInc = null;
+for (const i of incs) {
+  const d = await (await fetch(`${BASE}/api/v1/incidents/${i.id}`, { headers: { cookie } })).json();
+  if ((d.triage_jobs || [])[0]?.status === "merged") { mergedInc = d; break; }
+}
+// P5: an alert that deserves a runbook, opened with ?draft=1 (the editor prefilled from fix notes).
+const candidate = ((await (await fetch(`${BASE}/api/v1/insight?days=30`, { headers: { cookie } })).json()).runbook_candidates || [])[0];
+// An incident whose built-in triage ran (P4): model, cost and the recorded tool calls.
+let ranInc = null;
+for (const i of await (await fetch(`${BASE}/api/v1/incidents?status=all`, { headers: { cookie } })).json()) {
+  const d = await (await fetch(`${BASE}/api/v1/incidents/${i.id}`, { headers: { cookie } })).json();
+  if ((d.triage_jobs || []).some((j) => j.model)) { ranInc = d; break; }
+}
+const silencedInc = incs.find((i) => i.silence);
 const resolvedOne = (await (await fetch(`${BASE}/api/v1/alerts?status=resolved`, { headers: { cookie } })).json())[0];
 const PAGES = [
   ["incidents", "/incidents"],
   ["incident-detail", `/incidents/${incs[0].id}`],
   // Behind clicks: "Move to another team", with the Databases team picked (its one policy prefills).
   ["incident-reassign", `/incidents/${incs[0].id}`, `(() => { [...document.querySelectorAll("button")].find((b) => b.textContent.includes("Move to another team"))?.click(); setTimeout(() => { const sel = document.querySelector(".reassign-form select"); const opt = [...sel.options].find((o) => o.textContent === "Databases"); const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set; set.call(sel, opt.value); sel.dispatchEvent(new Event("change", { bubbles: true })); }, 400); })()`],
-  // Behind clicks: the level row, and "Add responder" + "Snooze" opened.
-  ["incident-more", `/incidents/${incs[0].id}`, `setTimeout(() => { const b = (t) => [...document.querySelectorAll("button")].find((x) => x.textContent.trim() === t); b("Add responder")?.click(); b("Snooze")?.click(); }, 400)`],
+  // Behind clicks: the level row, and "Add responder" + "Until a date…" (silence) opened.
+  ["incident-more", `/incidents/${incs[0].id}`, `setTimeout(() => { const b = (t) => [...document.querySelectorAll("button")].find((x) => x.textContent.trim() === t); b("Add responder")?.click(); b("Until a date…")?.click(); }, 400)`],
+  // Silenced: "Silenced until … by …" with End silence, like acknowledged.
+  ...(silencedInc ? [["incident-silenced", `/incidents/${silencedInc.id}`]] : []),
   ["schedules", "/schedules"],
   ["schedule-detail", `/schedules/${scheds[0].id}`],
   // Behind a click: a stretch picked on the month view opens the override panel pre-filled.
@@ -66,6 +83,17 @@ const PAGES = [
   ["channels-webhook", "/channels", `(() => { const b = (t) => [...document.querySelectorAll("button")].find((x) => x.textContent.trim().includes(t)); b("New channel")?.click(); setTimeout(() => { b("Webhook")?.click(); setTimeout(() => { const sel = [...document.querySelectorAll("select")].find((x) => [...x.options].some((o) => o.value === "jira")); const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set; set.call(sel, "jira"); sel.dispatchEvent(new Event("change", { bubbles: true })); const n = document.querySelector("input[placeholder='ops mailbox']"); const iset = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set; iset.call(n, "jira ops"); n.dispatchEvent(new Event("input", { bubbles: true })); }, 150); }, 150); })()`],
   ["channels-ai-triage", "/channels", `(() => { const b = (t) => [...document.querySelectorAll("button")].find((x) => x.textContent.trim().includes(t)); b("New channel")?.click(); setTimeout(() => { b("Webhook")?.click(); setTimeout(() => { const sel = [...document.querySelectorAll("select")].find((x) => [...x.options].some((o) => o.value === "ai-triage")); const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set; set.call(sel, "ai-triage"); sel.dispatchEvent(new Event("change", { bubbles: true })); const n = document.querySelector("input[placeholder='ops mailbox']"); const iset = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set; iset.call(n, "ai triage"); n.dispatchEvent(new Event("input", { bubbles: true })); }, 150); }, 150); })()`],
   ["channels-jira", "/channels", `(() => { const b = (t) => [...document.querySelectorAll("button")].find((x) => x.textContent.trim() === t); b("New channel")?.click(); setTimeout(() => b("Jira")?.click(), 150); })()`],
+  ["triage", "/triage"],
+  // Behind clicks (P4): the profile form in built-in mode, with the tool picker; an MCP server's editor.
+  ["triage-builtin", "/triage", `(async () => { const w = (ms) => new Promise((r) => setTimeout(r, ms)); await w(400); [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "New profile")?.click(); await w(200); [...document.querySelectorAll("button.seg-btn")].find((b) => b.textContent.includes("built-in"))?.click(); })()`],
+  ["triage-mcp-edit", "/triage", `setTimeout(() => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Add server")?.click(), 400)`],
+  ...(mergedInc ? [["incident-merged", `/incidents/${mergedInc.id}`]] : []),
+  ...(candidate ? [["alert-runbook-draft", `/alerts/${candidate.alert_id}?draft=1`]] : []),
+  ...(ranInc ? [["incident-triage-run", `/incidents/${ranInc.id}`, `setTimeout(() => document.querySelector("dd details summary")?.click(), 400)`]] : []),
+  // Behind a click: the new-profile form.
+  ["triage-new", "/triage", `setTimeout(() => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "New profile")?.click(), 400)`],
+  // Behind a click: the route editor of the route with triage on (the egress sentence shows).
+  ["routing-edit-triage", "/routing", `setTimeout(() => [...document.querySelectorAll(".route-row")].find((r) => r.textContent.includes("triage"))?.querySelector("button:not([aria-label])")?.click(), 400)`],
   ["inhibitions", "/inhibitions"],
   ["deliveries", "/deliveries"],
   ["insight", "/insight"],
@@ -73,6 +101,9 @@ const PAGES = [
   ["alerts-resolved", "/alerts?status=resolved"],
   ["alert-detail", `/alerts/${crash.id}`],
   ["alert-detail-resolved", `/alerts/${resolvedOne.id}`],
+  // Behind clicks (AI triage P3): the runbook editor, and a suggestion promoted into it.
+  ["alert-runbook-edit", `/alerts/${crash.id}`, `setTimeout(() => document.querySelector("#runbook button")?.click(), 400)`],
+  ["alert-runbook-promote", `/alerts/${crash.id}`, `setTimeout(() => [...document.querySelectorAll(".suggestion-actions button")].find((b) => b.textContent.includes("Add to runbook"))?.click(), 400)`],
   ["alert-detail-ruled", `/alerts/${alerts.find((a) => a.alertname === "AisFeedStale").id}`],
   ["silences", "/silences"],
   ["silence-new", `/silences/new?alert=${crash.id}`],

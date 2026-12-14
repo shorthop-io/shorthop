@@ -21,7 +21,7 @@ OUT = ROOT / "docs" / "configuration.md"
 HIDDEN = {"SQL_ECHO", "DEBUG", "SCHEDULER_ENABLED", "POSTGRESQL_PASSWORD"}
 # Settings that are secrets: shown, but flagged so nobody puts them in a values file.
 SECRETS = {"SECRET_KEY", "POSTGRES_PASSWORD", "POSTGRESQL_PASSWORD", "SMTP_PASSWORD", "RELAY_KEY",
-           "GOOGLE_CLIENT_SECRET", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "METRICS_TOKEN",
+           "GOOGLE_CLIENT_SECRET", "OIDC_CLIENT_SECRET", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "METRICS_TOKEN",
            "EXPO_ACCESS_TOKEN"}
 
 # One line for settings whose name and default say almost everything and that have no comment
@@ -44,7 +44,8 @@ SHORT = {
     "POSTGRES_SSLMODE": "libpq sslmode: disable, prefer, require, verify-full …",
     "DATABASE_URL": "Used only when POSTGRES_HOST is unset: a local SQLite file, for trying Shorthop out. Run Postgres for anything real.",
     "SESSION_COOKIE_SECURE": "Send the session cookie over HTTPS only. Leave true; browsers accept it on http://localhost too.",
-    "GOOGLE_CLIENT_ID": "Google sign-in (optional). Without it people sign in with a password.",
+    "GOOGLE_CLIENT_ID": "Google sign-in client id (optional).",
+    "OIDC_CLIENT_SECRET": "The client secret.",
     "GOOGLE_CLIENT_SECRET": "Google sign-in client secret.",
     "GOOGLE_REDIRECT_URL": "Must be <PUBLIC_URL>/auth/google/callback, and registered on the Google client.",
     "GOOGLE_ALLOWED_DOMAINS": "Only these email domains may sign in with Google (comma-separated). Empty = anyone you have invited.",

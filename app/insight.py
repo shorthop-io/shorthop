@@ -10,6 +10,7 @@ import datetime as dt
 
 from sqlalchemy import func, select
 
+from . import runbooks, triage
 from .core import insight as core
 from .db import SessionLocal
 from .models import Incident, Notification, Occurrence, Team, aware, now
@@ -71,6 +72,11 @@ def report(days: int) -> dict:
         "noise": noisy[:100],
         "noise_total": len(noisy),
         "correlations": core.correlations(eps),
+        # AI triage (triage.md P3): suggestions written, and how people marked them.
+        "suggestions": runbooks.suggestion_stats(since),
+        "triage_runs": triage.cost_stats(since),
+        "triage_quality": runbooks.triage_quality(since),
+        "runbook_candidates": runbooks.candidates(days=max(days, 30)),
         "thresholds": {"flap_gap_s": core.FLAP_GAP.total_seconds(),
                        "co_window_s": core.CO_WINDOW.total_seconds(),
                        "min_episodes_for_flag": core.MIN_EPISODES_FOR_FLAG},

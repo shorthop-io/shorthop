@@ -1,7 +1,7 @@
 """M4: pairing phones and registering them for push.
 
     web (signed in):  POST /api/v1/devices/pair-codes          → {code, expires_at, link}
-    phone:            POST /api/v1/devices/pair {code, name}    → {token: "shd_…", user}
+    phone:            POST /api/v1/devices/pair {code, name}    → {token: "shd_…", user, installation_id}
     phone:            PUT  /api/v1/devices/me/push {push_token}
 
 A phone never goes through Google: identity was already proven in the browser that minted
@@ -56,6 +56,10 @@ class DeviceSchema(Schema):
     relay_status = fields.Str(allow_none=True)
     relay_message = fields.Str(allow_none=True)
     relay_signs_out_at = fields.DateTime(allow_none=True)
+    # The server's, not the phone's: what its pushes carry in `data.installation`. The app
+    # reads it from PUT /devices/me/push on every launch, so a changed relay key or address
+    # reaches it without pairing again.
+    installation_id = fields.Function(lambda _: relay.installation_id(), allow_none=True)
 
     def _push(self, obj):
         return bool(obj.push_token)
@@ -120,6 +124,7 @@ def pair(payload):
     db.commit()
     record(user.email, "device.pair", target=dev.name, detail=payload["platform"])
     return {"token": plaintext, "device": DeviceSchema().dump(dev),
+            "installation_id": relay.installation_id(),
             "user": {"id": user.id, "email": user.email, "name": user.name}}
 
 
@@ -151,6 +156,13 @@ class PushSchema(_In):
     # raw FCM token is a clear 422, not a delivery failure at 03:00.
     push_token = fields.Str(required=True, validate=validate.Regexp(
         r"^Expo(nent)?PushToken\[[A-Za-z0-9_\-]{10,200}\]$", error="not an Expo push token"))
+    # How this phone wants THIS Shorthop's pages (the app is paired with several). Absent = as
+    # before; the app sends all three on every launch, so they always reflect its settings.
+    label = fields.Str(load_default=None, allow_none=True, validate=[
+        validate.Length(min=1, max=40), validate.Regexp(r"^[^\x00-\x1f\x7f]+$", error="no control characters")])
+    channel_id = fields.Str(load_default=None, allow_none=True,
+                            validate=validate.Regexp(r"^[a-z0-9][a-z0-9_-]{0,63}$", error="not a channel id"))
+    interruption = fields.Str(load_default=None, allow_none=True, validate=validate.OneOf(relay.INTERRUPTION_LEVELS))
 
 
 def _this_device() -> Device:
@@ -174,6 +186,8 @@ def register_push(payload):
     if dev.push_token != payload["push_token"]:
         relay.sign_out_device(dev)   # a new token is a new registration at the relay
     dev.push_token = payload["push_token"]
+    dev.push_label, dev.push_channel = payload["label"], payload["channel_id"]
+    dev.push_interruption = payload["interruption"]
     # Register with the relay now, so a refusal reaches the app and the Phones page straight
     # away. Pairing itself never fails over it: the phone still acknowledges, and email still
     # pages — only push to THIS phone waits for a seat.

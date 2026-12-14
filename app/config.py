@@ -1,7 +1,7 @@
 """Shorthop configuration — everything comes from the environment.
 
 Unset values degrade rather than break: no POSTGRES_HOST means a local SQLite file (dev and
-tests need zero infra), no GOOGLE_CLIENT_ID/SECRET hides the Google button, no
+tests need zero infra), no OIDC_ISSUER/GOOGLE_CLIENT_ID hides the sign-in button, no
 HEARTBEAT_URL skips the dead-man's ping.
 """
 import os
@@ -86,16 +86,35 @@ SESSION_COOKIE_SECURE = os.getenv("SESSION_COOKIE_SECURE", "true").lower() == "t
 # notifications and MCP output.
 PUBLIC_URL = os.getenv("PUBLIC_URL", "").rstrip("/")
 
-# --- Google SSO (copied in shape from dbdeck) -------------------------------------
+# First admin on an empty install. Only consulted while the users table is EMPTY, so it
+# can stay set forever without re-creating anyone. Signs in with SSO (or a password set
+# later through the API by that admin).
+BOOTSTRAP_ADMIN_EMAIL = os.getenv("BOOTSTRAP_ADMIN_EMAIL", "").strip().lower()
+
+# --- single sign-on (OIDC) ---------------------------------------------------------
+# Your identity provider's issuer URL, e.g. https://auth.example.com/application/o/shorthop/
+# (Authentik), https://keycloak.example.com/realms/main, https://login.microsoftonline.com/<tenant>/v2.0.
+# Endpoints and signing keys are read from <issuer>/.well-known/openid-configuration. Optional:
+# without it (and without GOOGLE_CLIENT_ID) people sign in with a password.
+OIDC_ISSUER = os.getenv("OIDC_ISSUER", "").strip()
+# The client registered for Shorthop at the provider (a confidential client).
+OIDC_CLIENT_ID = os.getenv("OIDC_CLIENT_ID", "")
+OIDC_CLIENT_SECRET = os.getenv("OIDC_CLIENT_SECRET", "")
+# Must be <PUBLIC_URL>/auth/sso/callback, and registered on the client. Unset = derived from
+# the request.
+OIDC_REDIRECT_URL = os.getenv("OIDC_REDIRECT_URL", "")
+# Only these email domains may sign in with SSO (comma-separated). Empty = anyone you have invited.
+OIDC_ALLOWED_DOMAINS = [d.lower().lstrip("@") for d in _list("OIDC_ALLOWED_DOMAINS")]
+# The sign-in button's text. Unset = "Sign in with SSO" ("Sign in with Google" for Google).
+OIDC_BUTTON_LABEL = os.getenv("OIDC_BUTTON_LABEL", "").strip()
+
+# --- Google sign-in (shortcut) -----------------------------------------------------
+# Google is one OIDC issuer; these are a shortcut that needs no OIDC_ISSUER. Used only when
+# OIDC_ISSUER is unset.
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
 GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "")
 GOOGLE_REDIRECT_URL = os.getenv("GOOGLE_REDIRECT_URL", "")
 GOOGLE_ALLOWED_DOMAINS = [d.lower().lstrip("@") for d in _list("GOOGLE_ALLOWED_DOMAINS")]
-
-# First admin on an empty install. Only consulted while the users table is EMPTY, so it
-# can stay set forever without re-creating anyone. Signs in with Google (or a password set
-# later through the API by that admin).
-BOOTSTRAP_ADMIN_EMAIL = os.getenv("BOOTSTRAP_ADMIN_EMAIL", "").strip().lower()
 
 # --- alert handling ----------------------------------------------------------------
 # Labels that identify an INSTANCE of a problem rather than the problem itself. They are
@@ -193,6 +212,18 @@ SLACK_COMMAND = os.getenv("SLACK_COMMAND", "/shorthop")
 INCIDENT_LEVELS = os.getenv("INCIDENT_LEVELS", "")
 
 METRICS_TOKEN = os.getenv("METRICS_TOKEN", "")
+
+# --- AI triage (triage.md) ---------------------------------------------------------------
+# How often the triage loop works queued jobs. Its OWN loop, apart from dispatch: an agent that
+# hangs for the webhook timeout costs a late note, never a late page.
+TRIAGE_INTERVAL_SECONDS = _int("TRIAGE_INTERVAL_SECONDS", 5)
+# The built-in engine (P4): Shorthop runs the agent itself. The kill switch for every profile
+# in mode "builtin" at once; overridable on the AI triage page by an admin.
+TRIAGE_BUILTIN_ENABLED = os.getenv("TRIAGE_BUILTIN_ENABLED", "true").lower() == "true"
+# One request to the model may take at most this long (seconds).
+TRIAGE_LLM_TIMEOUT_SECONDS = _int("TRIAGE_LLM_TIMEOUT_SECONDS", 120)
+# One call to an MCP server may take at most this long (seconds).
+TRIAGE_MCP_TIMEOUT_SECONDS = _int("TRIAGE_MCP_TIMEOUT_SECONDS", 20)
 
 # --- Shorthop Watch (the relay's dead man's switch) ---
 # A Watchdog is forwarded to its Watch check at most this often. Prometheus re-sends the

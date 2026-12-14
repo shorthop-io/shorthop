@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, paging, type Matcher, type Route, type RouteIn, type RouteTest } from "../api";
+import { api, paging, triage, type Matcher, type Route, type RouteIn, type RouteTest } from "../api";
 import { Link, useMe, usePoll } from "../app";
 import { Icon } from "../components/Icon";
 import { MatcherEditor, matcherText, usable } from "../components/MatcherEditor";
@@ -7,7 +7,7 @@ import { Empty, ErrorNotice, Field } from "../components/ui";
 
 const blank = (): RouteIn => ({
   name: "", matchers: [], integration_ids: null, team_id: null, escalation_policy_id: null,
-  group_by: ["alertname"], notify_resolved: true, enabled: true,
+  group_by: ["alertname"], notify_resolved: true, enabled: true, triage_profile_id: null,
 });
 
 export function Routing() {
@@ -16,6 +16,7 @@ export function Routing() {
   const policies = usePoll(() => paging.listPolicies(), []);
   const teams = usePoll(() => api.listTeams(), []);
   const integrations = usePoll(() => api.listIntegrations(), []);
+  const profiles = usePoll(() => triage.listProfiles(), []);
   const [editing, setEditing] = useState<string | "new" | null>(null);
   const [draft, setDraft] = useState<RouteIn>(blank());
   const [groupBy, setGroupBy] = useState("alertname");
@@ -75,6 +76,8 @@ export function Routing() {
 
   const policyName = (id: string | null) => policies.data?.find((p) => p.id === id)?.name;
   const teamName = (id: string | null) => teams.data?.find((t) => t.id === id)?.name;
+  const profileFor = (id: string | null) => profiles.data?.find((p) => p.id === id);
+  const chosenProfile = profileFor(draft.triage_profile_id);
   const list = routes.data ?? [];
 
   return (
@@ -112,6 +115,14 @@ export function Routing() {
               <input value={groupBy} onChange={(e) => setGroupBy(e.target.value)} placeholder="alertname, namespace" />
             </Field>
           </div>
+          <Field label="AI triage" hint={chosenProfile
+            ? `Each incident this route opens is sent to ${chosenProfile.channel_name ?? "the profile's channel"}: its alerts, labels, annotations and history leave Shorthop for your agent and whatever model it uses. Turn it on only for alerts you are willing to send there.`
+            : "Off: nothing is sent anywhere. Profiles are set up under AI triage."}>
+            <select value={draft.triage_profile_id ?? ""} onChange={(e) => setDraft({ ...draft, triage_profile_id: e.target.value || null })}>
+              <option value="">Off</option>
+              {(profiles.data ?? []).map((p) => <option key={p.id} value={p.id}>{p.name}{p.enabled ? "" : " (disabled)"}</option>)}
+            </select>
+          </Field>
           <fieldset>
             <legend>Only from integrations</legend>
             <div className="scope-grid">
@@ -154,6 +165,7 @@ export function Routing() {
                 {r.team_id && <span className="meta-item"><span className="muted">team</span> {teamName(r.team_id)}</span>}
                 <span className="meta-item"><span className="muted">group by</span> {r.group_by.join(", ") || "—"}</span>
                 {r.integration_ids && <span className="meta-item"><span className="muted">from</span> {r.integration_ids.length} integration(s)</span>}
+                {r.triage_profile_id && <span className="meta-item"><Icon name="sparkle" size={13} /> <span className="muted">triage</span> {profileFor(r.triage_profile_id)?.name ?? "…"}</span>}
               </div>
             </div>
             {manage && (

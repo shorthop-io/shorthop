@@ -23,7 +23,7 @@ postgres:
 # --- Secrets ---------------------------------------------------------------------------
 # Either name a Secret you manage (recommended) or let the chart create one from `values`.
 # Keys read: SECRET_KEY, POSTGRES_PASSWORD (required); RELAY_KEY, SMTP_PASSWORD,
-# GOOGLE_CLIENT_SECRET, SLACK_BOT_TOKEN, SLACK_APP_TOKEN, METRICS_TOKEN (optional).
+# OIDC_CLIENT_SECRET or GOOGLE_CLIENT_SECRET, SLACK_BOT_TOKEN, SLACK_APP_TOKEN, METRICS_TOKEN (optional).
 secret:
   existingSecret: ""
   create: false

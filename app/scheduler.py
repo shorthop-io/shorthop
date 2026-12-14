@@ -23,6 +23,10 @@ Each tick (leader only):
 A second, FASTER loop (`DISPATCH_INTERVAL_SECONDS`, 5 s) runs due escalation steps and sends
 pending notifications — a page must not wait 30 s for the housekeeping tick to come round.
 
+A THIRD loop (`TRIAGE_INTERVAL_SECONDS`) works AI-triage jobs (app/triage.py). It is apart
+from dispatch on purpose: an agent endpoint that hangs for its timeout delays a note, never a
+page, and never the heartbeat.
+
 A tick that raises is logged and the loop carries on: the loop dying silently would be the
 worst possible failure for a paging tool.
 """
@@ -35,7 +39,7 @@ from prometheus_client import Counter, Gauge
 
 from . import alerts as alert_ops
 from . import config as cfg
-from . import delivery, incidents, jira, locks, ratelimit, relay, schedules, selfmon, slack, watch
+from . import delivery, incidents, jira, locks, ratelimit, relay, schedules, selfmon, slack, triage, watch
 from .db import SessionLocal
 
 logger = logging.getLogger(__name__)
@@ -127,6 +131,16 @@ def _dispatch_loop() -> None:
         time.sleep(cfg.DISPATCH_INTERVAL_SECONDS)
 
 
+def _triage_loop() -> None:
+    """AI triage (triage.md) on its own thread, so it can never hold up a page."""
+    while True:
+        try:
+            triage.tick()
+        except Exception:  # noqa: BLE001
+            logger.exception("triage tick failed")
+        time.sleep(cfg.TRIAGE_INTERVAL_SECONDS)
+
+
 def _loop() -> None:
     while True:
         try:
@@ -145,6 +159,7 @@ def start() -> None:
     _started = True
     threading.Thread(target=_loop, name="scheduler", daemon=True).start()
     threading.Thread(target=_dispatch_loop, name="dispatch", daemon=True).start()
+    threading.Thread(target=_triage_loop, name="triage", daemon=True).start()
     slack.start()   # Socket Mode, on every replica — Slack delivers each click to one of them
 
 

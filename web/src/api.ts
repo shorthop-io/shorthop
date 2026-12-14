@@ -1,7 +1,12 @@
 /** Shorthop API client. Same-origin, session cookie; every write sends the CSRF token the
  *  server handed out on /api/v1/me (cookie-authenticated writes without it are refused). */
 
-export interface TimelineEvent { at: string; kind: string; actor: string; detail: string }
+export interface SuggestionMarks { right: number; wrong: number; mine: "right" | "wrong" | null }
+export interface TimelineEvent {
+  id: number; at: string; kind: string; actor: string; detail: string;
+  /** Suggestions only: people's marks on an AI suggestion. */
+  marks?: SuggestionMarks | null;
+}
 
 export interface Alert {
   id: string;
@@ -28,6 +33,8 @@ export interface Alert {
   send_count: number;
   incident_id: string | null;
   silenced_by: string[];
+  /** Silenced right now: until when, by whom — null when not. */
+  silence?: SilenceState | null;
   /** Labels a label rule set or changed: label -> rule name. */
   rule_labels?: Record<string, string> | null;
 }
@@ -48,7 +55,18 @@ export interface AlertDetail extends Alert {
   signature_labels: Record<string, string>;
   events: TimelineEvent[];
   history: History;
+  /** How to fix it (triage.md P3): the runbook for this alert's signature. */
+  runbook: Runbook | null;
+  runbook_can_edit: boolean;
 }
+
+export interface Runbook {
+  signature: string; alertname: string; team_id: string | null; title: string; body: string;
+  version: number; source_event_id: number | null; updated_by: string; updated_at: string; created_at: string;
+}
+export interface RunbookVersion { version: number; title: string; body: string; edited_by: string; edited_at: string }
+export interface RunbookDetail extends Runbook { versions: RunbookVersion[]; can_edit: boolean }
+export interface RunbookListRow extends Runbook { team_name: string | null }
 
 export interface Matcher { name: string; value: string; isRegex: boolean; isEqual: boolean }
 
@@ -56,6 +74,12 @@ export interface Silence {
   id: string; matchers: Matcher[]; starts_at: string; ends_at: string; comment: string;
   created_by: string; team_id: string | null; created_at: string; expired_by: string | null;
   state: "pending" | "active" | "expired";
+}
+
+/** "Silenced until … by …", shown like acknowledged. A resolved one means its next flap is quiet. */
+export interface SilenceState {
+  until: string; by: string; comment: string;
+  silences: { id: string; matchers: Matcher[]; ends_at: string; created_by: string; comment: string }[];
 }
 
 export interface TeamRef { team_id: string; slug: string; name: string; role: string }
@@ -74,6 +98,8 @@ export interface Me extends User {
   contact_rules: ContactRule[]; contact_rules_default: boolean;
   /** Some severity would reach this person only after a delay (or not at once). */
   contact_gap: boolean;
+  /** The longest a silence may last on this server (MAX_SILENCE_DAYS). */
+  max_silence_days?: number;
 }
 
 export interface Team {
@@ -238,8 +264,11 @@ export const api = {
 
   listSilences: (state = "current") => request<Silence[]>("GET", `/api/v1/silences${q({ state })}`),
   /** One click: silence this alert (its signature labels) — also on a resolved, flapping one. */
-  silenceAlert: (id: string, minutes: number) =>
-    request<Silence>("POST", `/api/v1/alerts/${encodeURIComponent(id)}/silence`, { minutes }),
+  silenceAlert: (id: string, minutes: number, comment?: string) =>
+    request<Silence>("POST", `/api/v1/alerts/${encodeURIComponent(id)}/silence`, { minutes, comment: comment || null }),
+  /** End every silence covering this alert (also one made for a whole group); returns them. */
+  unsilenceAlert: (id: string) =>
+    request<Silence[]>("DELETE", `/api/v1/alerts/${encodeURIComponent(id)}/silence`),
   createSilence: (body: { matchers: Matcher[]; ends_at: string; comment?: string; starts_at?: string }) =>
     request<Silence>("POST", "/api/v1/silences", body),
   previewSilence: (matchers: Matcher[]) =>
@@ -302,6 +331,8 @@ export interface Route {
   id: string; position: number; name: string; matchers: Matcher[];
   integration_ids: string[] | null; team_id: string | null; escalation_policy_id: string | null;
   group_by: string[]; notify_resolved: boolean; enabled: boolean; created_at: string;
+  /** AI triage for incidents this route opens (triage.md). null = off. */
+  triage_profile_id: string | null;
 }
 export type RouteIn = Omit<Route, "id" | "position" | "created_at">;
 
@@ -376,13 +407,97 @@ export interface Incident {
   team_name: string | null;
   /** P1 … — derived from the alerts until a person sets it (level_manual). */
   level: string | null; level_manual: boolean; level_set_by: string | null; level_set_at: string | null;
+  /** Silenced right now: nothing about it is sent until `until`. */
+  silence?: SilenceState | null;
 }
 export interface Level { name: string; severity: string; description: string }
 export interface JiraIssueLink { issue_key: string; issue_url: string; closed_at: string | null; pending: number; error: string | null }
 export interface IncidentDetail extends Incident {
   alerts: Alert[]; notifications: Notification[]; route_name: string | null; policy_name: string | null;
   jira_issues?: JiraIssueLink[];
+  triage_jobs?: TriageJob[];
+  /** The runbooks of its alerts' signatures (only those that have one). */
+  runbooks?: Runbook[];
+  /** The newest AI suggestion on its alerts, to mark at resolve time (P5). */
+  latest_suggestion?: { event_id: number; actor: string; detail: string; at: string; marks: SuggestionMarks } | null;
 }
+
+/* --- AI triage (triage.md) ------------------------------------------------------------ */
+
+export interface TriageProfile {
+  id: string; name: string; mode: "webhook" | "builtin"; channel_id: string | null; enabled: boolean;
+  /** builtin (P4): Shorthop runs the agent. */
+  provider: TriageProvider | null; model: string | null; base_url: string | null; has_api_key: boolean;
+  effort: "low" | "medium" | "high" | null; tool_allowlist: string[]; instructions: string | null;
+  max_turns: number; max_wall_s: number; max_jobs_per_hour: number; min_level: string | null;
+  /** P2: wait this long for related incidents, each merge a little longer, never past max. */
+  collection_window_s: number; max_window_s: number;
+  /** Labels whose shared value joins incidents into one burst (never null: defaults shown). */
+  merge_labels: string[];
+  /** related_alerts ratio that joins incidents; 0 = history not used. */
+  related_threshold: number;
+  created_at: string; channel_name: string | null; routes: string[];
+}
+export type TriageProfileIn = Pick<TriageProfile, "name" | "mode" | "channel_id" | "enabled"
+  | "collection_window_s" | "max_window_s" | "merge_labels" | "related_threshold"
+  | "provider" | "model" | "base_url" | "effort" | "tool_allowlist" | "instructions"
+  | "max_turns" | "max_wall_s" | "max_jobs_per_hour" | "min_level">
+  & { /** Omit to keep the stored key; "" clears it. Never returned. */ api_key?: string };
+export type TriageProvider = "anthropic" | "openai_compatible";
+export interface McpServer {
+  id: string; name: string; url: string; auth_kind: "none" | "bearer" | "header";
+  auth_header_name: string | null; has_secret: boolean; enabled: boolean;
+  tools: { name: string; description: string; read_only: boolean }[];
+  tools_cached_at: string | null; last_ok_at: string | null; last_error: string | null;
+  created_at: string; used_by: string[];
+}
+export type McpServerIn = Pick<McpServer, "name" | "url" | "auth_kind" | "auth_header_name" | "enabled">
+  & { auth_secret?: string };
+export interface TriageTool {
+  key: string; server: string; server_id: string; name: string; description: string;
+  read_only: boolean; enabled?: boolean;
+}
+export interface TriageJob {
+  id: string; profile_name: string; status: "pending" | "done" | "failed" | "skipped" | "merged";
+  /** Why this incident joined the burst (merged), or why it moved off the primary. */
+  why: string | null;
+  merged_into_incident_id: string | null; merged_into_number: number | null;
+  /** On the primary's row: the other incidents its triage covers. */
+  burst: { id: string; number: number }[];
+  attempts: number; error: string | null; not_before: string; created_at: string; finished_at: string | null;
+  /** Built-in runs: what it cost and what it called. */
+  model?: string | null; tokens_in?: number | null; tokens_out?: number | null; cost?: number | null;
+  cut_short?: boolean; requested_by?: string | null; update_of_id?: string | null;
+  tool_calls?: { tool: string; args: string; ok: boolean; ms: number; error?: string; refused?: boolean }[] | null;
+}
+/** A policy that still triages the old way: a triage webhook in its first step. */
+export interface TriageLegacy {
+  policy_id: string; policy_name: string; channel_id: string; channel_name: string;
+  routes: string[]; only_target: boolean;
+}
+export interface TriageAdopted {
+  profile_id: string; profile_name: string; profile_created: boolean;
+  routes_switched: string[]; routes_kept_other_profile: string[];
+}
+
+export const triage = {
+  listProfiles: () => request<TriageProfile[]>("GET", "/api/v1/triage-profiles"),
+  createProfile: (body: TriageProfileIn) => request<TriageProfile>("POST", "/api/v1/triage-profiles", body),
+  updateProfile: (id: string, body: TriageProfileIn) =>
+    request<TriageProfile>("PUT", `/api/v1/triage-profiles/${encodeURIComponent(id)}`, body),
+  deleteProfile: (id: string) => request<void>("DELETE", `/api/v1/triage-profiles/${encodeURIComponent(id)}`),
+  listLegacy: () => request<TriageLegacy[]>("GET", "/api/v1/triage-profiles/legacy"),
+  adopt: (policy_id: string, channel_id: string) =>
+    request<TriageAdopted>("POST", "/api/v1/triage-profiles/adopt", { policy_id, channel_id }),
+  tools: () => request<TriageTool[]>("GET", "/api/v1/triage-tools"),
+  runNow: (incidentId: string, profile_id?: string) =>
+    request<{ job_id: string; profile: string }>("POST", `/api/v1/incidents/${encodeURIComponent(incidentId)}/triage`, { profile_id: profile_id ?? null }),
+  listServers: () => request<McpServer[]>("GET", "/api/v1/mcp-servers"),
+  createServer: (body: McpServerIn) => request<McpServer>("POST", "/api/v1/mcp-servers", body),
+  updateServer: (id: string, body: McpServerIn) => request<McpServer>("PUT", `/api/v1/mcp-servers/${encodeURIComponent(id)}`, body),
+  deleteServer: (id: string) => request<void>("DELETE", `/api/v1/mcp-servers/${encodeURIComponent(id)}`),
+  refreshServer: (id: string) => request<McpServer>("POST", `/api/v1/mcp-servers/${encodeURIComponent(id)}/refresh`),
+};
 export interface ReassignIn { team_id: string; escalation_policy_id?: string | null; note?: string; page?: boolean }
 
 export const paging = {
@@ -403,9 +518,11 @@ export const paging = {
     request<IncidentDetail>("POST", `/api/v1/incidents/${encodeURIComponent(id)}/responders`, body),
   addIncidentNote: (id: string, text: string) =>
     request<IncidentDetail>("POST", `/api/v1/incidents/${encodeURIComponent(id)}/notes`, { text }),
-  snoozeIncident: (id: string, minutes: number, comment?: string) =>
-    request<{ silence_id: string; ends_at: string; matchers: Matcher[] }>(
-      "POST", `/api/v1/incidents/${encodeURIComponent(id)}/snooze`, { minutes, comment: comment || null }),
+  /** Nothing about the incident is sent until it ends; up to max_silence_days. */
+  silenceIncident: (id: string, minutes: number, comment?: string) =>
+    request<IncidentDetail>("POST", `/api/v1/incidents/${encodeURIComponent(id)}/silence`, { minutes, comment: comment || null }),
+  unsilenceIncident: (id: string) =>
+    request<IncidentDetail>("DELETE", `/api/v1/incidents/${encodeURIComponent(id)}/silence`),
   listLevels: () => request<{ levels: Level[] }>("GET", "/api/v1/levels"),
 
   listRoutes: () => request<Route[]>("GET", "/api/v1/routes"),
@@ -483,6 +600,11 @@ export const oncallApi = {
 
 /* --- M4: phones ------------------------------------------------------------------------ */
 
+/** A short name leading the lock-screen title, the Android channel, the iOS interruption level. */
+export interface PushPrefs {
+  label?: string | null; channel_id?: string | null; interruption?: "active" | "time-sensitive" | "passive" | null;
+}
+
 export interface Device {
   id: string; name: string; platform: string; prefix: string; has_push: boolean;
   created_at: string; last_seen_at: string | null; revoked: boolean;
@@ -491,6 +613,9 @@ export interface Device {
   relay_message?: string | null;
   /** The relay will sign this unused phone out at this time unless the app is opened. */
   relay_signs_out_at?: string | null;
+  /** The server's id in its pushes' `data.installation`: the app, paired with several
+   *  Shorthops, tells their pages apart by it. Null when the server knows no address. */
+  installation_id?: string | null;
 }
 export interface PairCode { code: string; expires_at: string; link: string }
 
@@ -500,7 +625,9 @@ export const devicesApi = {
   revoke: (id: string) => request<Device>("DELETE", `/api/v1/devices/${encodeURIComponent(id)}`),
   // The two calls only a PAIRED PHONE makes (the server refuses them from a browser session);
   // here so the native app's generated client has them.
-  registerPush: (pushToken: string) => request<Device>("PUT", "/api/v1/devices/me/push", { push_token: pushToken }),
+  /** `prefs`: how the phone wants THIS Shorthop's pages (it may be paired with several). */
+  registerPush: (pushToken: string, prefs: PushPrefs = {}) =>
+    request<Device>("PUT", "/api/v1/devices/me/push", { push_token: pushToken, ...prefs }),
   unpairSelf: () => request<void>("DELETE", "/api/v1/devices/me"),
 };
 
@@ -547,6 +674,19 @@ export interface InsightReport {
   notifications: { sent: number; failed: number; pending: number; suppressed: number };
   noise: NoiseRow[]; noise_total: number; correlations: Correlation[];
   thresholds: { flap_gap_s: number; co_window_s: number; min_episodes_for_flag: number };
+  /** AI triage: suggestions written, and people's marks on them. hit_rate null = nobody marked. */
+  suggestions?: { written: number; right: number; wrong: number; hit_rate: number | null };
+  /** Built-in triage runs and their estimated model cost (USD). */
+  triage_runs?: { runs: number; cost: number; cost_unknown: number };
+  /** P5: is triage any use, and where. */
+  triage_quality?: {
+    by_route: { name: string; right: number; wrong: number; hit_rate: number | null }[];
+    by_agent: { name: string; right: number; wrong: number; hit_rate: number | null }[];
+    time_to_ack: { with: { n: number; p50_s: number | null }; without: { n: number; p50_s: number | null } };
+    builtin_cost: number; useful_notes: number; cost_per_useful_note: number | null;
+  };
+  /** Alerts that fire often, were fixed by hand with notes, and have no runbook. */
+  runbook_candidates?: { signature: string; alertname: string; fired: number; fixes: number; last_started_at: string; alert_id: string }[];
 }
 export interface Related {
   signature: string; days: number; truncated: boolean;
@@ -557,7 +697,7 @@ export interface Related {
 
 export type SettingKey = "prometheus_allowed_hosts" | "webhook_private_hosts" | "smtp_host" | "smtp_port" | "smtp_user"
   | "smtp_password" | "smtp_from" | "smtp_starttls" | "relay_url" | "relay_key" | "relay_send_content"
-  | "slack_bot_token" | "slack_app_token" | "incident_levels";
+  | "slack_bot_token" | "slack_app_token" | "incident_levels" | "triage_builtin_enabled";
 export interface SettingItem {
   key: SettingKey; env: string; source: "settings" | "environment";
   /** null for the SMTP password and the relay key: never returned, see is_set. */
@@ -604,6 +744,15 @@ export const slackApi = {
   status: () => request<SlackStatus>("GET", "/api/v1/slack/status"),
   manifest: () => request<{ manifest: Record<string, unknown> }>("GET", "/api/v1/slack/manifest"),
   channels: () => request<{ channels: SlackChannel[]; error: string | null }>("GET", "/api/v1/slack/channels"),
+};
+
+export const runbookApi = {
+  list: (query = "") => request<RunbookListRow[]>("GET", `/api/v1/runbooks${q({ q: query })}`),
+  get: (signature: string) => request<RunbookDetail>("GET", `/api/v1/runbooks/${encodeURIComponent(signature)}`),
+  save: (signature: string, body: { title: string; body: string; source_event_id?: number | null }) =>
+    request<RunbookDetail>("PUT", `/api/v1/runbooks/${encodeURIComponent(signature)}`, body),
+  mark: (eventId: number, verdict: "right" | "wrong" | null) =>
+    request<SuggestionMarks>("POST", `/api/v1/suggestions/${eventId}/mark`, { verdict }),
 };
 
 export const insightApi = {

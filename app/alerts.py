@@ -337,6 +337,62 @@ def silenced_by(occ: Occurrence, silences: list[Silence]) -> list[str]:
     return [s.id for s in silences if matchers.matches(s.matchers, occ.labels or {})]
 
 
+def silence_state(occs, silences: list[Silence]) -> dict | None:
+    """Whether these alerts are silenced right now, and until when — what an incident or an
+    alert shows beside "acknowledged", and what delivery checks before it sends anything.
+
+    The open alerts decide while there are any: one live alert no silence covers means NOT
+    silenced (it still pages). With none open (a resolved incident or alert) every alert is
+    judged — "silenced" then means the next flap pages nobody. `until` is the earliest moment
+    an alert stops being covered, i.e. when paging can start again."""
+    occs = list(occs)
+    pool = [o for o in occs if o.resolved_at is None] or occs
+    if not pool or not silences:
+        return None
+    covering: list[Silence] = []
+    used: dict[str, Silence] = {}
+    for o in pool:
+        hit = [s for s in silences if matchers.matches(s.matchers, o.labels or {})]
+        if not hit:
+            return None
+        covering.append(max(hit, key=lambda s: aware(s.ends_at)))
+        for s in hit:
+            used[s.id] = s
+    first = min(covering, key=lambda s: aware(s.ends_at))
+    return {
+        "until": aware(first.ends_at),
+        "by": first.created_by,
+        "comment": first.comment or "",
+        "silences": sorted(used.values(), key=lambda s: aware(s.ends_at)),
+    }
+
+
+def with_silence_state(rows, silences: list[Silence] | None = None):
+    """Set `silenced_by` and `silence` on alerts for the schemas — one silences query."""
+    silences = active_silences() if silences is None else silences
+    for r in rows:
+        r.silenced_by = silenced_by(r, silences)
+        r.silence = silence_state([r], silences)
+    return rows
+
+
+def span_text(minutes: int) -> str:
+    """45 min · 4 h · 1 day · 3 days 6 h — how long a silence lasts, in words."""
+    m = int(minutes)
+    if m < 60:
+        return f"{m} min"
+    days, rest = divmod(m, 1440)
+    hours, mins = divmod(rest, 60)
+    parts = []
+    if days:
+        parts.append(f"{days} day" + ("" if days == 1 else "s"))
+    if hours:
+        parts.append(f"{hours} h")
+    if mins and not days:
+        parts.append(f"{mins} min")
+    return " ".join(parts)
+
+
 def history(signature: str, exclude_id: str | None = None, limit: int = 20) -> dict:
     """What happened the other times this alert fired — the knowledge-base read."""
     db = SessionLocal
@@ -405,10 +461,48 @@ def silence_alert(occurrence_id: str, actor: str, minutes: int,
     t = now()
     s = create_silence(m, t, t + dt.timedelta(minutes=int(minutes)), comment or "", actor,
                        team_id=occ.team_id)
-    span = f"{int(minutes) // 60} h" if int(minutes) % 60 == 0 else f"{int(minutes)} min"
-    _event(occ, "silenced", actor, f"for {span}" + (f": {comment.strip()}" if (comment or "").strip() else ""))
+    _event(occ, "silenced", actor, f"for {span_text(minutes)}"
+           + (f": {comment.strip()}" if (comment or "").strip() else ""))
+    _touch_incident(occ, f":zzz: Alert {occ.alertname} silenced for {span_text(minutes)} by {actor}")
     SessionLocal.commit()
     return s
+
+
+def _touch_incident(occ: Occurrence, reply: str) -> None:
+    """The alert's incident shows silence state — redraw its Slack message, say why in the thread."""
+    if occ.incident_id:
+        from . import incidents
+        from .models import Incident
+        inc = SessionLocal.get(Incident, occ.incident_id)
+        if inc is not None:
+            incidents._slack(SessionLocal, inc, reply)
+
+
+def end_silences(occs, actor: str) -> list[Silence]:
+    """Expire every active silence covering these alerts (the same alerts `silence_state`
+    judges). A silence made on the Silences page for a whole group ends too — that is what
+    "end the silence on this" means; the caller names what was ended."""
+    state = silence_state(occs, active_silences())
+    if state is None:
+        raise AlertError("this is not silenced")
+    t = now()
+    for s in state["silences"]:
+        if aware(s.ends_at) > t:
+            s.ends_at = t
+            s.expired_by = actor
+    return state["silences"]
+
+
+def unsilence_alert(occurrence_id: str, actor: str) -> list[Silence]:
+    occ = get(occurrence_id)
+    ended = end_silences([occ], actor)
+    _event(occ, "unsilenced", actor, f"ended {len(ended)} silence" + ("" if len(ended) == 1 else "s"))
+    _touch_incident(occ, f":bell: Silence on alert {occ.alertname} ended by {actor}")
+    if occ.incident_id:
+        from . import incidents
+        incidents.resume_after_silence(occ.incident_id)
+    SessionLocal.commit()
+    return ended
 
 
 def expire_silence(silence_id: str, actor: str) -> Silence:

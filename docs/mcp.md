@@ -18,3 +18,6 @@ the audit log.
 
 An automation can write back too: `add_incident_note` with `suggestion=true` puts an AI-written
 summary on an incident, shown apart from people's notes. See [AI triage](connect/ai-triage.md).
+
+`get_runbook` returns how your team says to fix an alert ([Runbooks](connect/runbooks.md)); `get_alert`
+carries it too. Ask your assistant to read it before it suggests anything.

@@ -60,16 +60,27 @@ values file or a repository.
 | `SECRET_KEY` 🔒 | — | Stable in production (a random one per process logs everybody out on every restart). |
 | `SESSION_COOKIE_SECURE` | `true` | Send the session cookie over HTTPS only. Leave true; browsers accept it on http://localhost too. |
 | `PUBLIC_URL` | — | The address people open the web UI at, e.g. https://oncall.example.com — used for links in notifications and MCP output. |
+| `BOOTSTRAP_ADMIN_EMAIL` | — | First admin on an empty install. Only consulted while the users table is EMPTY, so it can stay set forever without re-creating anyone. Signs in with SSO (or a password set later through the API by that admin). |
 
-## Google SSO
+## Single sign-on
 
 | Variable | Default | What it does |
 |---|---|---|
-| `GOOGLE_CLIENT_ID` | — | Google sign-in (optional). Without it people sign in with a password. |
+| `OIDC_ISSUER` | — | Your identity provider's issuer URL, e.g. https://auth.example.com/application/o/shorthop/ (Authentik), https://keycloak.example.com/realms/main, https://login.microsoftonline.com/<tenant>/v2.0. Endpoints and signing keys are read from <issuer>/.well-known/openid-configuration. Optional: without it (and without GOOGLE_CLIENT_ID) people sign in with a password. |
+| `OIDC_CLIENT_ID` | — | The client registered for Shorthop at the provider (a confidential client). |
+| `OIDC_CLIENT_SECRET` 🔒 | — | The client secret. |
+| `OIDC_REDIRECT_URL` | — | Must be <PUBLIC_URL>/auth/sso/callback, and registered on the client. Unset = derived from the request. |
+| `OIDC_ALLOWED_DOMAINS` | — | Only these email domains may sign in with SSO (comma-separated). Empty = anyone you have invited. |
+| `OIDC_BUTTON_LABEL` | — | The sign-in button's text. Unset = "Sign in with SSO" ("Sign in with Google" for Google). |
+
+## Google sign-in
+
+| Variable | Default | What it does |
+|---|---|---|
+| `GOOGLE_CLIENT_ID` | — | Google is one OIDC issuer; these are a shortcut that needs no OIDC_ISSUER. Used only when OIDC_ISSUER is unset. |
 | `GOOGLE_CLIENT_SECRET` 🔒 | — | Google sign-in client secret. |
 | `GOOGLE_REDIRECT_URL` | — | Must be <PUBLIC_URL>/auth/google/callback, and registered on the Google client. |
 | `GOOGLE_ALLOWED_DOMAINS` | — | Only these email domains may sign in with Google (comma-separated). Empty = anyone you have invited. |
-| `BOOTSTRAP_ADMIN_EMAIL` | — | First admin on an empty install. Only consulted while the users table is EMPTY, so it can stay set forever without re-creating anyone. Signs in with Google (or a password set later through the API by that admin). |
 
 ## Alert handling
 
@@ -128,6 +139,15 @@ values file or a repository.
 | `SLACK_COMMAND` | `/shorthop` | The slash command the app manifest declares. |
 | `INCIDENT_LEVELS` | — | Incident levels (core/levels.py) as JSON; unset = P1–P4 → critical/high/warning/info. |
 | `METRICS_TOKEN` 🔒 | — | If set, /metrics needs `Authorization: Bearer <token>`. |
+
+## AI triage
+
+| Variable | Default | What it does |
+|---|---|---|
+| `TRIAGE_INTERVAL_SECONDS` | `5` | How often the triage loop works queued jobs. Its OWN loop, apart from dispatch: an agent that hangs for the webhook timeout costs a late note, never a late page. |
+| `TRIAGE_BUILTIN_ENABLED` | `true` | The built-in engine (P4): Shorthop runs the agent itself. The kill switch for every profile in mode "builtin" at once; overridable on the AI triage page by an admin. |
+| `TRIAGE_LLM_TIMEOUT_SECONDS` | `120` | One request to the model may take at most this long (seconds). |
+| `TRIAGE_MCP_TIMEOUT_SECONDS` | `20` | One call to an MCP server may take at most this long (seconds). |
 
 ## Shorthop Watch
 

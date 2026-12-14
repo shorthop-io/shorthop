@@ -48,5 +48,6 @@ it; to keep alert text on your server entirely, switch it off in Settings → Pu
 - [Claude and MCP](mcp.md) — let an assistant read and act on your alerts.
 - [Jira](connect/jira.md) — one issue per incident, commented as it changes, closed when it resolves.
 - [AI triage](connect/ai-triage.md) — an AI agent of your own summarises each new incident.
+- [Runbooks](connect/runbooks.md) — how to fix an alert, per alert, shown to people and to the agent.
 
 Licence: the server is AGPL-3.0, the app Apache-2.0.

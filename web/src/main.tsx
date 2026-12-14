@@ -18,6 +18,7 @@ import { ScheduleDetail, ScheduleEdit, Schedules } from "./pages/Schedules";
 import { Integrations } from "./pages/Integrations";
 import { People } from "./pages/People";
 import { Settings } from "./pages/Settings";
+import { Triage } from "./pages/Triage";
 import { SilenceNew, Silences } from "./pages/Silences";
 import { Account } from "./pages/Account";
 import { ThemeProvider, useTheme, type ThemeChoice } from "./theme";
@@ -41,6 +42,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
     { to: "/routing", label: "Routing", icon: "route", scope: "oncall:read", match: /^\/routing/ },
     { to: "/escalation", label: "Escalation", icon: "clock", scope: "oncall:read", match: /^\/escalation/ },
     { to: "/channels", label: "Channels", icon: "megaphone", scope: "oncall:read", match: /^\/channels/ },
+    { to: "/triage", label: "AI triage", icon: "sparkle", scope: "oncall:read", match: /^\/triage/ },
     { to: "/inhibitions", label: "Inhibitions", icon: "ban", scope: "oncall:read", match: /^\/inhibitions/ },
     { to: "/integrations", label: "Integrations", icon: "plug", match: /^\/integrations/ },
     { to: "/people", label: "People", icon: "users", scope: "oncall:read", match: /^\/people/ },
@@ -71,6 +73,7 @@ function Page({ path }: { path: string }) {
   if (p === "/routing") return <Routing />;
   if (p === "/escalation") return <Escalation />;
   if (p === "/channels") return <Channels />;
+  if (p === "/triage") return <Triage />;
   if (p === "/inhibitions") return <Inhibitions />;
   if (p === "/deliveries") return <Deliveries />;
   if (p === "/insight") return <Insight />;
@@ -92,11 +95,11 @@ function Shell() {
   const { me, can } = useMe();
   const { choice, setChoice } = useTheme();
   const [menuOpen, setMenuOpen] = useState(false);
-  // The count on the nav row: incidents still paging (triggered, not yet acknowledged) for
-  // the caller's own teams, matching the Incidents page's default.
+  // The count on the nav row: incidents still paging (triggered, not yet acknowledged, not
+  // silenced) for the caller's own teams, matching the Incidents page's default.
   const scope = me.teams.length > 0 ? "mine" : "all";
   const { data: open } = usePoll(() => paging.listIncidents("triggered", scope), [scope], 30000);
-  const firing = open?.length ?? 0;
+  const firing = open?.filter((i) => !i.silence).length ?? 0;
 
   return (
     <NavProvider value={(to) => { setMenuOpen(false); navigate(to); }}>

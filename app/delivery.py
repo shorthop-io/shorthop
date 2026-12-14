@@ -28,14 +28,14 @@ from . import alerts as alert_ops
 from . import config as cfg
 from . import relay, settings
 from .db import SessionLocal
-from .models import Channel, Device, Incident, Notification, now
+from .models import Channel, Device, Incident, Notification, Silence, now
 
 logger = logging.getLogger(__name__)
 
 SENT = Counter("shorthop_notifications_total", "Notification delivery attempts, by kind and outcome.",
                ["kind", "outcome"])
 for _k in ("email", "webhook", "push", "slack"):
-    for _o in ("sent", "retry", "failed"):
+    for _o in ("sent", "retry", "failed", "silenced"):
         SENT.labels(_k, _o)
 
 WEBHOOK_TIMEOUT = 10
@@ -263,6 +263,10 @@ def template_vars(body: dict) -> dict[str, str]:
         "acknowledged_by": inc.get("acknowledged_by") or "", "alerts_text": alerts_text,
         "reassigned": inc.get("reassigned") or "",
         "text": text, "headline": head,
+        # AI triage (triage.md): the burst, one line per incident, primary first. Empty elsewhere.
+        "burst_text": body.get("burst_text") or "",
+        "incident_count": str(len(body.get("incidents") or [])) if body.get("incidents") else "1",
+        "runbook_text": body.get("runbook_text") or "",
     }
 
 
@@ -376,6 +380,13 @@ def push_text(inc: Incident, event: str) -> tuple[str, str]:
     return title, (body[:399] + "…" if len(body) > 400 else body)
 
 
+def push_prefs(dev: Device) -> dict:
+    """How this phone wants this Shorthop's pages (it is paired with several): sent by the app
+    with its push token. Empty = as before."""
+    return {k: v for k, v in (("label", dev.push_label), ("channel_id", dev.push_channel),
+                              ("interruption", dev.push_interruption)) if v}
+
+
 def send_push(db, device_id: str, inc: Incident, event: str) -> None:
     dev = db.get(Device, device_id)
     if dev is None or dev.revoked or not dev.push_token:
@@ -384,6 +395,9 @@ def send_push(db, device_id: str, inc: Incident, event: str) -> None:
         _send_push_via_relay(dev, inc, event)
         return
     title, body = push_text(inc, event)
+    prefs = push_prefs(dev)
+    if prefs.get("label"):
+        title = f"{prefs['label']} · {title}"   # the lock screen says which Shorthop
     message = {
         "to": dev.push_token,
         "title": title,
@@ -391,8 +405,15 @@ def send_push(db, device_id: str, inc: Incident, event: str) -> None:
         # The app opens this incident when the notification is tapped, and its
         # Acknowledge action calls the API with the phone's own token.
         "data": {"incident_id": inc.id, "event": event},
-        "sound": "default", "priority": "high", "channelId": "alerts",
+        "sound": "default", "priority": "high", "channelId": prefs.get("channel_id") or "alerts",
     }
+    if prefs.get("interruption"):
+        message["interruptionLevel"] = prefs["interruption"]
+        if prefs["interruption"] == "passive":
+            del message["sound"]
+    if (inst := relay.installation_id()) is not None:
+        # Which server this page is from — the relay stamps it itself; direct, we do.
+        message["data"]["installation"] = inst
     if event != "resolved":
         message["categoryId"] = "incident"  # the app's Acknowledge / Open actions
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
@@ -431,7 +452,7 @@ def _send_push_via_relay(dev: Device, inc: Incident, event: str) -> None:
         raise DeliveryError(f"push relay: {dev.relay_message or 'this phone is not registered'}")
     try:
         r = relay.push(dev.relay_device_id, inc.id, event,
-                       push_text(inc, event) if relay.send_content() else None)
+                       push_text(inc, event) if relay.send_content() else None, push_prefs(dev))
     except relay.RelayError as e:
         raise DeliveryError(f"push relay: {e}") from None
     if r.outcome == "ok":
@@ -493,6 +514,26 @@ def _event_not_wanted(db, n: Notification) -> bool:
     return bool(events) and n.event in WEBHOOK_EVENTS and n.event not in events
 
 
+def _silenced(db, n: Notification) -> str | None:
+    """A silenced incident sends nothing — checked at SEND time, so a silence made after a
+    page was queued (a delayed step, a resolved notice) still stops it. ☠️ Before this only
+    the escalation step looked at silences: an incident silenced two minutes after it paged
+    still announced "resolved" when it cleared. A page a person asked for by hand (add a
+    responder: `triggered` with no step) is their decision and is sent regardless."""
+    if n.event not in WEBHOOK_EVENTS or (n.event == "triggered" and n.step is None):
+        return None
+    inc = db.get(Incident, n.incident_id)
+    if inc is None:
+        return None
+    t = now()
+    silences = db.scalars(select(Silence).where(Silence.starts_at <= t, Silence.ends_at > t)).all()
+    state = alert_ops.silence_state(inc.alerts, silences)
+    if state is None:
+        return None
+    until = state["until"].strftime("%Y-%m-%d %H:%M UTC")
+    return f"silenced until {until} by {state['by']}"
+
+
 def _claim_pending(db, t: dt.datetime, skip: set[str]) -> Notification | None:
     """Lock ONE notification that is due, skipping any another replica is sending.
 
@@ -537,6 +578,11 @@ def _deliver_one(db, n: Notification) -> None:
             return
     if _event_not_wanted(db, n):
         n.status, n.error = "suppressed", f"the channel does not send '{n.event}' events"
+        return
+    why = _silenced(db, n)
+    if why:
+        n.status, n.error = "suppressed", why
+        SENT.labels(n.kind, "silenced").inc()
         return
     n.attempts += 1
     try:

@@ -1,7 +1,9 @@
 import { useState } from "react";
-import { api, oncallApi, paging, RESOLUTION_CATEGORIES, type Incident, type IncidentDetail as Detail, type Level, type Notification } from "../api";
+import { api, oncallApi, paging, RESOLUTION_CATEGORIES, type Incident, type IncidentDetail as Detail, type Level, type Notification, triage, type TriageJob } from "../api";
 import { Link, useMe, useNavigate, useNow, usePoll } from "../app";
 import { Icon } from "../components/Icon";
+import { SuggestionCheck } from "../components/Runbook";
+import { SilenceActions, SilencedBadge, SilencedNotice } from "../components/Silence";
 import { Empty, ErrorNotice, Labels, SeverityBadge, StatusBadge } from "../components/ui";
 import { duration, parseTs, relative, wall } from "../time";
 
@@ -108,12 +110,14 @@ export function Incidents({ search }: { search: URLSearchParams }) {
                   <span className="alert-name">{i.title}</span>
                   {i.severity && <SeverityBadge severity={i.severity} />}
                   <IncidentStatus status={i.status} />
+                  <SilencedBadge silence={i.silence} now={now} />
                 </div>
                 <div className="alert-meta">
                   <span className="meta-item">{i.team_name ?? <span className="muted">no team</span>}</span>
                   <span className="meta-item">{i.open_alerts} open of {i.alert_count} alert{i.alert_count === 1 ? "" : "s"}</span>
                   {i.acked_by && <span className="meta-item"><span className="muted">acknowledged by</span> {i.acked_by}</span>}
-                  {next && <span className="meta-item next-step">{next}</span>}
+                  {i.silence && <span className="meta-item"><span className="muted">silenced by</span> {i.silence.by} <span className="muted">until</span> {wall(i.silence.until)}</span>}
+                  {next && !i.silence && <span className="meta-item next-step">{next}</span>}
                 </div>
               </Link>
               <div className="alert-side">
@@ -166,7 +170,7 @@ export function DeliveryTable({ rows, now, showIncident = false }: { rows: Notif
 export function IncidentDetail({ id }: { id: string }) {
   const { can } = useMe();
   const now = useNow();
-  const { data, error, setData } = usePoll(() => paging.getIncident(id), [id], 15000);
+  const { data, error, setData, refresh } = usePoll(() => paging.getIncident(id), [id], 15000);
   const [category, setCategory] = useState("");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
@@ -201,6 +205,7 @@ export function IncidentDetail({ id }: { id: string }) {
             {i.level && <span className={`badge ${i.level_manual ? "neutral" : "info"}`} title={i.level_manual ? `set by ${i.level_set_by}` : "from the alerts"}>{i.level}</span>}
             {i.severity && <SeverityBadge severity={i.severity} />}
             <IncidentStatus status={i.status} />
+            <SilencedBadge silence={i.silence} now={now} />
             <span className="muted small">opened {wall(i.opened_at)} · {i.status === "resolved" ? `lasted ${duration(i.opened_at, i.resolved_at, now)}` : `open for ${duration(i.opened_at, null, now)}`}</span>
           </div>
         </div>
@@ -211,6 +216,8 @@ export function IncidentDetail({ id }: { id: string }) {
           {can("alerts:write") && i.status !== "resolved" && (
             <section className="card pad">
               <h3 className="sub">Respond</h3>
+              {i.silence && <SilencedNotice silence={i.silence} now={now} resolved={false} canEnd busy={busy}
+                onEnd={() => act(() => paging.unsilenceIncident(i.id))} />}
               <div className="detail-actions">
                 {i.status === "triggered" && (
                   <button className="btn-primary" disabled={busy} onClick={() => act(() => paging.ackIncident(i.id))}>
@@ -218,7 +225,7 @@ export function IncidentDetail({ id }: { id: string }) {
                   </button>
                 )}
                 {i.status === "acknowledged" && <span className="muted small">Acknowledged by {i.acked_by} {relative(i.acked_at, now)} — escalation stopped.</span>}
-                {next && <span className="notice notice--warn">{next}</span>}
+                {next && !i.silence && <span className="notice notice--warn">{next}</span>}
                 {i.status === "triggered" && i.next_step_at && parseTs(i.next_step_at).getTime() > now && (
                   <button className="btn-ghost btn-sm" disabled={busy} onClick={() => act(() => paging.escalateIncident(i.id))}
                     title={`Run step ${i.next_step + 1} now instead of waiting`}>
@@ -226,14 +233,13 @@ export function IncidentDetail({ id }: { id: string }) {
                   </button>
                 )}
               </div>
+              <SilenceActions busy={busy} label={i.silence ? "Silence longer" : "Silence"}
+                onSilence={(minutes, comment) => act(() => paging.silenceIncident(i.id, minutes, comment))}
+                hint={i.silence ? undefined : "Silences the alerts this incident groups on. Nothing about it is sent while it lasts; escalation holds and resumes where it was. It shows on the Silences page."} />
               <LevelPicker incident={i} busy={busy} onPick={(level) => act(() => paging.setIncidentLevel(i.id, level))} />
               <div className="more-actions">
                 <Reassign incident={i} busy={busy} onSubmit={(body) => act(() => paging.reassignIncident(i.id, body))} />
                 <AddResponder busy={busy} onSubmit={(body) => act(() => paging.addResponder(i.id, body))} />
-                <Snooze busy={busy} onSubmit={(minutes, comment) => act(async () => {
-                  await paging.snoozeIncident(i.id, minutes, comment);
-                  return paging.getIncident(i.id);
-                })} />
                 <AddNote busy={busy} onSubmit={(text) => act(() => paging.addIncidentNote(i.id, text))} />
               </div>
               <form className="resolve-form" onSubmit={(e) => {
@@ -246,6 +252,11 @@ export function IncidentDetail({ id }: { id: string }) {
                     {RESOLUTION_CATEGORIES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
                   </select>
                 </label>
+                {i.latest_suggestion && (
+                  <SuggestionCheck eventId={i.latest_suggestion.event_id} actor={i.latest_suggestion.actor}
+                    detail={i.latest_suggestion.detail} marks={i.latest_suggestion.marks} canMark={can("alerts:write")}
+                    onMarked={(m) => setData((d) => d && d.latest_suggestion ? { ...d, latest_suggestion: { ...d.latest_suggestion, marks: m } } : d)} />
+                )}
                 <label>What fixed it?
                   <textarea rows={3} value={note} maxLength={4000} onChange={(e) => setNote(e.target.value)}
                     placeholder="Recorded on every alert in this incident — the next person paged reads it." />
@@ -258,14 +269,19 @@ export function IncidentDetail({ id }: { id: string }) {
           {can("alerts:write") && i.status === "resolved" && (
             <section className="card pad">
               <h3 className="sub">After the fact</h3>
+              {i.silence && <SilencedNotice silence={i.silence} now={now} resolved canEnd busy={busy}
+                onEnd={() => act(() => paging.unsilenceIncident(i.id))} />}
               <div className="more-actions">
                 <AddNote busy={busy} onSubmit={(text) => act(() => paging.addIncidentNote(i.id, text))} />
-                <Snooze busy={busy} onSubmit={(minutes, comment) => act(async () => {
-                  await paging.snoozeIncident(i.id, minutes, comment);
-                  return paging.getIncident(i.id);
-                })} />
               </div>
-              <p className="muted small">Flapping? Snoozing a resolved incident silences its labels, so the next flap is recorded but pages nobody.</p>
+              <SilenceActions busy={busy} label={i.silence ? "Silence longer" : "Flapping? Silence"}
+                onSilence={(minutes, comment) => act(() => paging.silenceIncident(i.id, minutes, comment))}
+                hint={i.silence ? undefined : "Silencing a resolved incident silences its labels, so the next flap is recorded but pages nobody."} />
+              {i.latest_suggestion && (
+                  <SuggestionCheck eventId={i.latest_suggestion.event_id} actor={i.latest_suggestion.actor}
+                    detail={i.latest_suggestion.detail} marks={i.latest_suggestion.marks} canMark={can("alerts:write")}
+                    onMarked={(m) => setData((d) => d && d.latest_suggestion ? { ...d, latest_suggestion: { ...d.latest_suggestion, marks: m } } : d)} />
+                )}
             </section>
           )}
 
@@ -282,6 +298,8 @@ export function IncidentDetail({ id }: { id: string }) {
               ))}
             </ul>
           </section>
+
+          <IncidentRunbooks i={i} now={now} />
 
           <section className="card pad">
             <h3 className="sub">Who was told</h3>
@@ -301,6 +319,14 @@ export function IncidentDetail({ id }: { id: string }) {
               <div><dt>Escalation</dt><dd>{i.policy_name ? <Link to="/escalation">{i.policy_name}</Link> : <span className="muted">none — nobody is paged</span>}</dd></div>
               {i.status === "triggered" && <div><dt>Next step</dt><dd>{i.next_step_at ? `step ${i.next_step + 1}, ${nextStep(i, now)?.replace("next escalation ", "")}` : "none left"}</dd></div>}
               {i.resolved_at && <div><dt>Resolved</dt><dd>{wall(i.resolved_at)}{i.resolved_by ? ` · ${i.resolved_by}` : ""}</dd></div>}
+              {(i.triage_jobs ?? []).slice(0, 1).map((t) => (
+                <div key={t.id}><dt>AI triage</dt><dd>
+                  <TriageLine t={t} now={now} />
+                  {t.error && t.status !== "done" && <div className={`small ${t.status === "skipped" ? "muted" : "error"}`}>{t.error}</div>}
+                  {t.model && <RunDetails t={t} />}
+                </dd></div>
+              ))}
+              <RunTriageNow i={i} onQueued={refresh} />
               {(i.jira_issues ?? []).map((j) => (
                 <div key={j.issue_key}><dt>Jira</dt><dd>
                   <a href={j.issue_url} target="_blank" rel="noreferrer">{j.issue_key}</a>
@@ -444,36 +470,6 @@ function AddResponder({ busy, onSubmit }: { busy: boolean; onSubmit: (b: { user_
   );
 }
 
-const SNOOZES = [[30, "30 min"], [60, "1 hour"], [120, "2 hours"], [240, "4 hours"], [480, "8 hours"], [1440, "24 hours"]] as const;
-
-/** Silence this incident's alerts for a while. The silence is an ordinary one (Silences page). */
-function Snooze({ busy, onSubmit }: { busy: boolean; onSubmit: (minutes: number, comment: string) => void }) {
-  const [minutes, setMinutes] = useState(60);
-  const [comment, setComment] = useState("");
-  return (
-    <Collapsible icon="bellOff" label="Snooze">{(close) => (
-      <form onSubmit={(e) => { e.preventDefault(); onSubmit(minutes, comment.trim()); close(); }}>
-        <h4>Snooze</h4>
-        <div className="form-grid">
-          <label>For
-            <select value={minutes} onChange={(e) => setMinutes(Number(e.target.value))}>
-              {SNOOZES.map(([m, l]) => <option key={m} value={m}>{l}</option>)}
-            </select>
-          </label>
-          <label>Why <span className="muted small">(optional)</span>
-            <input value={comment} maxLength={2000} onChange={(e) => setComment(e.target.value)} placeholder="deploy in progress" />
-          </label>
-        </div>
-        <p className="muted small">Silences the alerts this incident groups on. Escalation holds and resumes where it was when the silence ends; it shows on the Silences page.</p>
-        <div className="detail-actions">
-          <button className="btn-primary" disabled={busy}>Snooze</button>
-          <button type="button" className="btn-ghost" onClick={close}>Cancel</button>
-        </div>
-      </form>
-    )}</Collapsible>
-  );
-}
-
 function AddNote({ busy, onSubmit }: { busy: boolean; onSubmit: (text: string) => void }) {
   const [text, setText] = useState("");
   return (
@@ -490,5 +486,120 @@ function AddNote({ busy, onSubmit }: { busy: boolean; onSubmit: (text: string) =
         </div>
       </form>
     )}</Collapsible>
+  );
+}
+
+
+/** The incident's latest triage job, in plain words. A merged incident points at the one
+ *  whose triage covers it; the primary lists the others in its burst. */
+function TriageLine({ t, now }: { t: TriageJob; now: number }) {
+  if (t.status === "merged") {
+    return t.merged_into_incident_id
+      ? <>part of a burst — triaged on <Link to={`/incidents/${t.merged_into_incident_id}`}>#{t.merged_into_number}</Link>
+        {t.why && <span className="muted small"> · {t.why}</span>}</>
+      : <>part of a burst <span className="muted small">(its triage is gone)</span></>;
+  }
+  const burst = t.burst.length > 0 && (
+    <span className="muted small"> · with {t.burst.map((b, k) => (
+      <span key={b.id}>{k ? ", " : ""}<Link to={`/incidents/${b.id}`}>#{b.number}</Link></span>))}</span>
+  );
+  switch (t.status) {
+    case "done":
+      if (t.update_of_id) return <>update sent {t.finished_at ? relative(t.finished_at, now) : ""}: the burst grew after the first note{burst}</>;
+      return t.model
+        ? <>triaged by {t.profile_name} {t.finished_at ? relative(t.finished_at, now) : ""} — its note is on the alerts' timeline{burst}</>
+        : <>sent to {t.profile_name} {t.finished_at ? relative(t.finished_at, now) : ""} — its note appears in the timeline{burst}</>;
+    case "failed": return <>failed after {t.attempts} tries ({t.profile_name}){burst}</>;
+    case "skipped": return <>skipped ({t.profile_name})</>;
+    default:
+      return t.attempts
+        ? <>retrying ({t.profile_name}, try {t.attempts + 1}){burst}</>
+        : <>queued for {t.profile_name}, {parseTs(t.not_before).getTime() > now
+          ? `waiting for related incidents, sends ${relative(t.not_before, now)}` : "sending now"}{burst}</>;
+  }
+}
+
+
+/** The runbooks of the incident's alerts, read-only here: they are written on the alert page,
+ *  where the signature (what "the same alert" means) is on screen. Alerts without one are named,
+ *  so the gap is visible on the page that is open during an incident. */
+function IncidentRunbooks({ i, now }: { i: Detail; now: number }) {
+  const books = i.runbooks ?? [];
+  const seen = new Set(books.map((b) => b.signature));
+  const missing = i.alerts.filter((a, k, all) => !seen.has(a.signature)
+    && all.findIndex((x) => x.signature === a.signature) === k);
+  if (books.length === 0 && missing.length === 0) return null;
+  return (
+    <section className="card pad runbook">
+      <h3 className="sub">Runbook{books.length > 1 ? "s" : ""}</h3>
+      {books.map((rb) => {
+        const alert = i.alerts.find((a) => a.signature === rb.signature);
+        return (
+          <div key={rb.signature} className="runbook-list-item">
+            <strong>{rb.title}</strong>
+            <div className="runbook-body">{rb.body}</div>
+            <p className="muted small runbook-meta">v{rb.version} · {rb.updated_by} {relative(rb.updated_at, now)}
+              {alert && <> · <Link to={`/alerts/${alert.id}#runbook`}>edit on the alert</Link></>}</p>
+          </div>
+        );
+      })}
+      {missing.length > 0 && (
+        <p className="muted small" style={{ marginTop: books.length ? "0.75rem" : 0 }}>
+          No runbook yet for {missing.map((a, k) => <span key={a.id}>{k ? ", " : ""}<Link to={`/alerts/${a.id}#runbook`}>{a.alertname}</Link></span>)}.
+          {" "}Whoever fixes it can write one there.
+        </p>
+      )}
+    </section>
+  );
+}
+
+
+/** What a built-in run did: model, cost, and every tool call Shorthop recorded. */
+function RunDetails({ t }: { t: TriageJob }) {
+  const calls = t.tool_calls ?? [];
+  return (
+    <details className="small">
+      <summary className="muted">
+        {t.model}{t.cost != null ? ` · about $${t.cost.toFixed(4)}` : " · cost unknown"}
+        {` · ${calls.length} tool call${calls.length === 1 ? "" : "s"}`}{t.cut_short ? " · cut short" : ""}
+        {t.requested_by ? ` · asked by ${t.requested_by}` : ""}
+      </summary>
+      <ul className="triage-calls">
+        {calls.map((c, k) => (
+          <li key={k}>
+            <Icon name={c.refused ? "ban" : c.ok ? "check" : "x"} size={12} /> <code>{c.tool}</code>{" "}
+            <span className="muted">{c.refused ? "refused: not on the allowlist" : `${c.ms} ms`}{c.error && !c.refused ? ` — ${c.error}` : ""}</span>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+/** Ask for a triage now: again, or for the first time on an incident whose route has none
+ *  (the server says so, in words). */
+function RunTriageNow({ i, onQueued }: { i: Detail; onQueued: () => void }) {
+  const { can } = useMe();
+  const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  if (!can("alerts:write")) return null;
+  const run = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const r = await triage.runNow(i.id);
+      setMsg(`queued for ${r.profile}`);
+      onQueued();
+    } catch (e) {
+      setMsg((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div><dt></dt><dd>
+      <button className="btn-ghost btn-sm" disabled={busy} onClick={run}><Icon name="sparkle" size={13} /> {(i.triage_jobs ?? []).length ? "Triage again" : "Run triage now"}</button>
+      {msg && <span className="muted small"> {msg}</span>}
+    </dd></div>
   );
 }

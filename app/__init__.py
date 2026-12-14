@@ -74,6 +74,8 @@ def create_app(start_background: bool = True) -> Flask:
     from .api.settings import blp as settings_blp
     from .api.calendar import blp as calendar_blp, public as calendar_public
     from .api.watch import blp as watch_blp
+    from .api.triage import blp as triage_blp
+    from .api.runbooks import blp as runbooks_blp
 
     api.register_blueprint(alerts_blp)
     api.register_blueprint(admin_blp)
@@ -84,6 +86,8 @@ def create_app(start_background: bool = True) -> Flask:
     api.register_blueprint(settings_blp)
     api.register_blueprint(calendar_blp)
     api.register_blueprint(watch_blp)
+    api.register_blueprint(triage_blp)
+    api.register_blueprint(runbooks_blp)
     app.register_blueprint(calendar_public)
 
     from .ingest.routes import bp as ingest_bp

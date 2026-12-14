@@ -21,15 +21,25 @@ blp = Blueprint("alerts", __name__, url_prefix="/api/v1",
 
 
 def _with_silences(rows):
-    silences = alert_ops.active_silences()
-    for r in rows:
-        r.silenced_by = alert_ops.silenced_by(r, silences)
-    return rows
+    return alert_ops.with_silence_state(rows)
 
 
 def _detail(occ):
+    from .. import runbooks
     _with_silences([occ])
     occ.history = alert_ops.history(occ.signature, exclude_id=occ.id)
+    attach_runbook(occ)
+    occ.runbook_can_edit = runbooks.can_edit(g.identity, runbooks.team_of(occ.signature))
+    marks = runbooks.marks_for([e.id for e in occ.events if e.kind == "suggestion"], g.identity.name)
+    for e in occ.events:
+        e.marks = marks.get(e.id) if e.kind == "suggestion" else None
+    return occ
+
+
+def attach_runbook(occ):
+    """The runbook for an alert's signature on the occurrence (None when there is none)."""
+    from .. import runbooks
+    occ.runbook = runbooks.get(occ.signature)
     return occ
 
 
@@ -152,7 +162,7 @@ def create_silence(payload):
 
 
 class AlertSilenceSchema(_In):
-    minutes = fields.Int(required=True, validate=validate.Range(min=1))
+    minutes = fields.Int(required=True, validate=validate.Range(min=1))  # capped by MAX_SILENCE_DAYS
     comment = fields.Str(load_default=None, allow_none=True, validate=validate.Length(max=2000))
 
 
@@ -168,6 +178,20 @@ def silence_alert(payload, occurrence_id):
     record(g.identity.name, "silence.create", target=s.id, detail=s.comment or f"alert {occurrence_id}")
     s.state = _state(s, now())
     return s
+
+
+@blp.route("/alerts/<occurrence_id>/silence", methods=["DELETE"])
+@require("alerts:write")
+@blp.response(200, SilenceSchema(many=True))
+def unsilence_alert(occurrence_id):
+    """End the silence on this alert: every active silence that covers it (one made on the
+    Silences page for a whole group too — the response lists what was ended)."""
+    ended = _act(alert_ops.unsilence_alert, occurrence_id, g.identity.name)
+    t = now()
+    for s in ended:
+        record(g.identity.name, "silence.expire", target=s.id, detail=f"alert {occurrence_id}")
+        s.state = _state(s, t)
+    return ended
 
 
 @blp.route("/silences/preview", methods=["POST"])
