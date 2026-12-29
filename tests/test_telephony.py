@@ -438,7 +438,7 @@ def test_a_generic_url_must_be_public(admin, monkeypatch):
 
 
 def test_editing_keeps_the_secret_ordering_and_trying(admin, calls):
-    one = admin("post", json=_body(ELKS, name="One", voice_from="+46 76 686 10 04")).json
+    one = admin("post", json=_body(ELKS, name="One", voice_from="+46 70 174 06 05")).json
     two = admin("post", json=_body(TWILIO, name="Two")).json
     assert one["config"]["voice_from"] == "+46701740605"
     assert admin("post", json=_body(ELKS, name="One")).status_code == 409
