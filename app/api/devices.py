@@ -163,6 +163,8 @@ class PushSchema(_In):
     channel_id = fields.Str(load_default=None, allow_none=True,
                             validate=validate.Regexp(r"^[a-z0-9][a-z0-9_-]{0,63}$", error="not a channel id"))
     interruption = fields.Str(load_default=None, allow_none=True, validate=validate.OneOf(relay.INTERRUPTION_LEVELS))
+    # This build of the app confirms the pages it gets. An older one does not say so.
+    confirms = fields.Bool(load_default=False)
 
 
 def _this_device() -> Device:
@@ -188,6 +190,8 @@ def register_push(payload):
     dev.push_token = payload["push_token"]
     dev.push_label, dev.push_channel = payload["label"], payload["channel_id"]
     dev.push_interruption = payload["interruption"]
+    # What it has shown it can do is kept, until an older app is back on the phone.
+    dev.confirms = bool(dev.confirms) if payload["confirms"] else None
     # Register with the relay now, so a refusal reaches the app and the Phones page straight
     # away. Pairing itself never fails over it: the phone still acknowledges, and email still
     # pages — only push to THIS phone waits for a seat.

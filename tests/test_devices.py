@@ -148,3 +148,22 @@ def test_revoked_phone_is_locked_out(client):
     dev_id = r.json["device"]["id"]
     assert client.delete(f"/api/v1/devices/{dev_id}", headers=bearer(tok)).json["revoked"]
     assert client.get("/api/v1/incidents", headers=bearer(r.json["token"])).status_code == 401
+
+
+def test_an_older_app_back_on_the_phone_stops_counting_as_confirming(client):
+    _, r = _pair(client, make_token(make_user(role="admin"), ["admin"]))
+    tok = r.json["token"]
+
+    def register(**body):
+        assert client.put("/api/v1/devices/me/push", headers=bearer(tok),
+                          json={"push_token": PUSH, **body}).status_code == 200
+        SessionLocal.expire_all()
+        return SessionLocal.query(Device).one()
+
+    assert register().confirms is None
+    dev = register(confirms=True)
+    assert dev.confirms is False        # it says it can
+    dev.confirms = True                 # … and has
+    SessionLocal.commit()
+    assert register(confirms=True).confirms is True
+    assert register().confirms is None

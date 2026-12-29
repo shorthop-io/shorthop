@@ -10,8 +10,7 @@ import { createContext, useCallback, useContext, useEffect, useState, type React
  *  screens — and would also make the choice follow them into myboat and the marina portal,
  *  where the lighting is a different question again.
  *
- *  Consequences of that choice, both intended: it needs no backend field, and `system` is
- *  the default — so most people get the right thing without ever opening a setting.
+ *  It needs no backend field. Dark is the default here: an operator's page, open at night.
  */
 
 export type ThemeChoice = "system" | "light" | "dark";
@@ -20,7 +19,7 @@ const LS_KEY = "shorthop.theme";
 
 function stored(): ThemeChoice {
   const v = localStorage.getItem(LS_KEY);
-  return v === "light" || v === "dark" || v === "system" ? v : "system";
+  return v === "light" || v === "dark" || v === "system" ? v : "dark";
 }
 
 /** What `system` currently resolves to. Read live rather than cached — the OS can flip it
@@ -37,7 +36,7 @@ interface ThemeValue {
   setChoice: (c: ThemeChoice) => void;
 }
 
-const Ctx = createContext<ThemeValue>({ choice: "system", resolved: "light", setChoice: () => {} });
+const Ctx = createContext<ThemeValue>({ choice: "dark", resolved: "dark", setChoice: () => {} });
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [choice, setChoiceState] = useState<ThemeChoice>(stored);

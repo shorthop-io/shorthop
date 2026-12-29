@@ -23,7 +23,7 @@ Shorthop ◀──────────────────────�
 
 ## 1. A token for the agent
 
-Create a user for the agent (for example `ai-triage@…`) and, under **My account → API & MCP**,
+Create a user for the agent (for example `ai-triage@…`) and, under **API & MCP** in the menu,
 a token with `alerts:read` and `alerts:write`. Nothing more: the agent only reads and writes
 notes. Its name is what the note shows as its author.
 
@@ -99,7 +99,7 @@ Each incident in `incidents` starts with `runbooks`: what your team wrote about 
 alerts ([Runbooks](runbooks.md)). `runbook_text` (also `{{runbook_text}}`) has all of them in
 the burst as plain text. Tell your agent to start there: a known fix beats a fresh
 investigation. When the agent's suggestion turns out right, a responder can add it to the
-runbook from the alert page.
+runbook from the incident page.
 
 ### Moving from the old setup
 
@@ -201,7 +201,7 @@ incident. Insight counts runs and their estimated cost.
   and `update_of` (`note`, `new_incident_ids`). There is only one update per burst: a burst still
   growing after that is a new burst.
 - **Right or wrong.** The newest suggestion is shown next to **What fixed it?** on the incident
-  and alert pages, with **Right** / **Wrong**. Marks there are the same as marks on the timeline.
+  page, with **Right** / **Wrong**. Marks there are the same as marks on the timeline.
 - **Insight → Is triage any use?**
   - **Time to acknowledge,** for incidents with a suggestion and without (a correlation, not
     proof).

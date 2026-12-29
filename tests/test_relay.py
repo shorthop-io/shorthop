@@ -299,12 +299,12 @@ def test_a_phone_signed_out_for_going_unused_waits_for_the_phone(client, fake):
     dev_tok, reg = _phone(client, tok)
     fake.push_reply = _Resp(410, {"message": "signed out", "errors": {"code": "signed_out", "reason": "stale"}})
     fake.devices.clear()
-    with pytest.raises(delivery.DeliveryError, match="opening the Shorthop app"):
+    with pytest.raises(delivery.DeliveryError, match="open the Shorthop app"):
         delivery.send_push(SessionLocal, reg.json["id"], _Inc(), "triggered")
     fake.push_reply = None
     n = len(fake.calls)
     # A later page does NOT sign it back in (that would bill a phone in a drawer) ...
-    with pytest.raises(delivery.DeliveryError, match="opening the Shorthop app"):
+    with pytest.raises(delivery.DeliveryError, match="open the Shorthop app"):
         delivery.send_push(SessionLocal, reg.json["id"], _Inc(), "triggered")
     assert len(fake.calls) == n
     # ... the phone itself opening the app does.

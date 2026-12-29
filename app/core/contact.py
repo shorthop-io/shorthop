@@ -3,7 +3,9 @@
     [{"method": "push",  "delay_minutes": 0},
      {"method": "email", "delay_minutes": 5},
      {"method": "push",  "delay_minutes": 0, "severities": ["critical"]},
-     {"method": "slack", "delay_minutes": 0}]   # a Slack DM, when the Slack app is set up
+     {"method": "slack", "delay_minutes": 0},   # a Slack DM, when the Slack app is set up
+     {"method": "sms",   "delay_minutes": 3},   # a text / a call to the person's own number,
+     {"method": "voice", "delay_minutes": 6}]   # when an admin has added a provider
 
 When an escalation step reaches a person, every rule whose severity filter admits the
 incident becomes one page, sent `delay_minutes` later. A delayed page is DROPPED if the
@@ -14,7 +16,10 @@ No rules (NULL) = DEFAULT: email and every paired phone at once, which is what S
 before rules existed, so nobody becomes unreachable by not visiting their account page.
 """
 
-METHODS = ("push", "email", "slack")
+METHODS = ("push", "email", "slack", "sms", "voice")
+NEED_A_NUMBER = ("sms", "voice")
+# How an escalation step may say its people are reached, instead of by their own rules.
+REACH = ("push", "sms", "voice")
 MAX_RULES = 10
 MAX_DELAY_MINUTES = 240
 DEFAULT_RULES = [{"method": "push", "delay_minutes": 0, "severities": None},
@@ -54,6 +59,10 @@ def validate(rules) -> list[dict]:
         seen.add(key)
         out.append({"method": method, "delay_minutes": delay, "severities": sev})
     return sorted(out, key=lambda r: (r["delay_minutes"], r["method"]))
+
+
+def needs_number(rules: list[dict] | None) -> bool:
+    return any(r["method"] in NEED_A_NUMBER for r in rules or [])
 
 
 def immediate_gap(rules: list[dict]) -> bool:

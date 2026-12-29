@@ -1,4 +1,4 @@
-"""The background loops: two threads, in-process, on EVERY replica.
+"""The background loops: a few threads, in-process, on EVERY replica.
 
 Escalations (M2) need timing to the second, which a CronJob cannot give, so periodic work
 lives here rather than in CronJobs. Running several replicas is safe (see app/locks.py):
@@ -27,6 +27,20 @@ A THIRD loop (`TRIAGE_INTERVAL_SECONDS`) works AI-triage jobs (app/triage.py). I
 from dispatch on purpose: an agent endpoint that hangs for its timeout delays a note, never a
 page, and never the heartbeat.
 
+A FOURTH loop (`MESSAGES_INTERVAL_SECONDS`) sends messages (M6, app/messages.py), apart from
+dispatch for the same reason: other services' reports must never queue in front of a page.
+
+A FIFTH loop (`RECEIPTS_INTERVAL_SECONDS`) asks the push relay what became of the pushes it took
+(app/push_outcomes.py) and reaches people another way when a phone could not be. Apart from
+dispatch because it waits on the relay.
+
+A SIXTH loop (`STATUS_INTERVAL_SECONDS`, leader only) works out the observed state of the status
+components (app/status.py). Apart from the housekeeping tick because it asks the relay about Watch
+checks, and a status view must never hold up the expiry sweep or the heartbeat.
+
+A SEVENTH loop (`PUBLISH_INTERVAL_SECONDS`, leader only) sends status pages that changed to the
+relay, and confirms them every hour (app/status_publish.py).
+
 A tick that raises is logged and the loop carries on: the loop dying silently would be the
 worst possible failure for a paging tool.
 """
@@ -39,7 +53,8 @@ from prometheus_client import Counter, Gauge
 
 from . import alerts as alert_ops
 from . import config as cfg
-from . import delivery, incidents, jira, locks, ratelimit, relay, schedules, selfmon, slack, triage, watch
+from . import (delivery, incidents, jira, locks, messages, push_outcomes, ratelimit, relay, schedules, selfmon,
+               slack, status, status_publish, triage, watch)
 from .db import SessionLocal
 
 logger = logging.getLogger(__name__)
@@ -56,6 +71,10 @@ HEARTBEAT_WITHHELD.inc(0)
 
 # monotonic time of this process's last completed dispatch tick; None = none yet
 _last_dispatch_ok: float | None = None
+
+RECEIPTS_INTERVAL_SECONDS = 5
+STATUS_INTERVAL_SECONDS = 15
+PUBLISH_INTERVAL_SECONDS = 5
 
 _started = False
 _last_shadow = 0.0
@@ -75,6 +94,7 @@ def tick() -> dict:
         watch.forward_watchdogs()   # to Shorthop Watch, outside this installation
         schedules.check_handovers()
         ratelimit.prune()
+        messages.prune()
         if time.monotonic() - _last_shadow >= cfg.SHADOW_CHECK_INTERVAL_SECONDS:
             _last_shadow = time.monotonic()
             selfmon.check_all_shadows()
@@ -141,6 +161,61 @@ def _triage_loop() -> None:
         time.sleep(cfg.TRIAGE_INTERVAL_SECONDS)
 
 
+def _messages_loop() -> None:
+    """Messages (M6) on their own thread, like triage: a slow SMTP server or a backlog of
+    reports delays reports, never a page."""
+    while True:
+        try:
+            messages.deliver_pending()
+        except Exception:  # noqa: BLE001
+            logger.exception("messages tick failed")
+        finally:
+            SessionLocal.remove()
+        time.sleep(cfg.MESSAGES_INTERVAL_SECONDS)
+
+
+def _receipts_loop() -> None:
+    """What became of pushes, on its own thread: a relay that hangs delays the answer, never a
+    page."""
+    while True:
+        try:
+            push_outcomes.poll()
+        except relay.RelayError as e:
+            logger.warning("could not ask what became of pushes: %s", e)
+        except Exception:  # noqa: BLE001
+            logger.exception("push outcomes tick failed")
+        finally:
+            SessionLocal.remove()
+        time.sleep(RECEIPTS_INTERVAL_SECONDS)
+
+
+def _status_loop() -> None:
+    """The status components' observed state, on its own thread and on the leader only."""
+    while True:
+        try:
+            if locks.leader.is_leader():
+                status.tick()
+        except Exception:  # noqa: BLE001
+            logger.exception("status tick failed")
+        finally:
+            SessionLocal.remove()
+        time.sleep(STATUS_INTERVAL_SECONDS)
+
+
+def _publish_loop() -> None:
+    """Public status pages, on their own thread: only the leader sends, so two versions of one
+    page are never on their way at once."""
+    while True:
+        try:
+            if locks.leader.is_leader():
+                status_publish.tick()
+        except Exception:  # noqa: BLE001
+            logger.exception("status publish tick failed")
+        finally:
+            SessionLocal.remove()
+        time.sleep(PUBLISH_INTERVAL_SECONDS)
+
+
 def _loop() -> None:
     while True:
         try:
@@ -160,12 +235,17 @@ def start() -> None:
     threading.Thread(target=_loop, name="scheduler", daemon=True).start()
     threading.Thread(target=_dispatch_loop, name="dispatch", daemon=True).start()
     threading.Thread(target=_triage_loop, name="triage", daemon=True).start()
+    threading.Thread(target=_messages_loop, name="messages", daemon=True).start()
+    threading.Thread(target=_receipts_loop, name="receipts", daemon=True).start()
+    threading.Thread(target=_status_loop, name="status", daemon=True).start()
+    threading.Thread(target=_publish_loop, name="status-publish", daemon=True).start()
     slack.start()   # Socket Mode, on every replica — Slack delivers each click to one of them
 
 
 def notify_unused_phone(dev, kind: str, when) -> None:
     """Email a phone's owner and every admin that the push relay is about to sign it out
-    (kind="warning", at `when`) or has (kind="signed_out"). Best effort: the warning push
+    (kind="warning", at `when`) or has: unused ("signed_out"), the app was removed
+    ("app_removed"), or by somebody there ("signed_out_there"). Best effort: the warning push
     to the phone itself has already gone out from the relay."""
     from .models import User
 
@@ -185,8 +265,12 @@ def notify_unused_phone(dev, kind: str, when) -> None:
                 "free its seat now.\n")
     else:
         subject = f"[Shorthop] {dev.name} was signed out and no longer receives pages"
-        body = (f"{whose} \"{dev.name}\" went unused for two months and was signed out of the "
-                "push relay. It receives no pages until the Shorthop app is opened on it again.\n")
+        why = {"app_removed": "no longer has the Shorthop app (or its notifications were reset), "
+                              "so it was signed out of the push relay",
+               "signed_out_there": "was signed out on the push relay's account page"}.get(
+            kind, "went unused for two months and was signed out of the push relay")
+        body = (f"{whose} \"{dev.name}\" {why}. It receives no pages until the Shorthop app is "
+                "opened on it again.\n")
     if cfg.PUBLIC_URL:
         body += f"\n{cfg.PUBLIC_URL}/account?tab=phones\n"
     for addr in sorted(to):

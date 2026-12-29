@@ -55,7 +55,7 @@ export function Phones() {
                 {d.has_push && d.relay_status === "refused" && <div className="small notice--inline-warn">The push relay refused this phone: {d.relay_message} Email still pages you.</div>}
                 {d.has_push && d.relay_status === "error" && <div className="small muted">Push relay: {d.relay_message}. Tried again on the next page.</div>}
                 {d.has_push && d.relay_status === "registered" && d.relay_signs_out_at && <div className="small notice--inline-warn">Unused for a month — it stops receiving pages {relative(d.relay_signs_out_at, now)} unless the Shorthop app is opened on it. Unpair it if it is no longer used.</div>}
-                {d.relay_status === "signed_out" && <div className="small notice--inline-warn">Signed out of the push relay after going unused — no pages reach it until the Shorthop app is opened on it again.</div>}</span>
+                {d.relay_status === "signed_out" && <div className="small notice--inline-warn">No pages reach this phone: {d.relay_message ?? "signed out of the push relay — open the Shorthop app on it to sign it in again"}.</div>}</span>
               <button className="btn-ghost btn-sm btn-danger" onClick={async () => {
                 if (!window.confirm(`Unpair ${d.name}? It stops receiving pages immediately.`)) return;
                 try { await devicesApi.revoke(d.id); refresh(); } catch (e) { setErr((e as Error).message); }

@@ -3,6 +3,7 @@ import { paging, slackApi, type Channel, type ChannelConfig, type WebhookEvent }
 import { useMe, usePoll } from "../app";
 import { Icon } from "../components/Icon";
 import { Empty, ErrorNotice, Field, ShowOnce } from "../components/ui";
+import { PhoneProviders } from "./PhoneProviders";
 
 const MASK = "••••••";
 const EVENTS: WebhookEvent[] = ["triggered", "escalated", "resolved"];
@@ -41,28 +42,30 @@ const PRESETS: Preset[] = [
 ];
 
 interface Draft {
-  id: string | null; name: string; kind: "email" | "webhook" | "slack" | "jira"; to: string; url: string;
+  id: string | null; name: string; kind: Channel["kind"]; to: string; number: string; phoneMethod: "voice" | "sms"; url: string;
   slackId: string; slackName: string;
   jira: { site: string; email: string; token: string; project: string; issueType: string; labels: string; done: string };
   method: "POST" | "PUT" | "PATCH"; headers: [string, string][]; template: string; events: WebhookEvent[];
   enabled: boolean;
 }
 const EMPTY_JIRA: Draft["jira"] = { site: "", email: "", token: "", project: "", issueType: "Task", labels: "", done: "" };
-const EMPTY: Draft = { id: null, name: "", kind: "email", to: "", url: "", slackId: "", slackName: "", jira: EMPTY_JIRA,
+const EMPTY: Draft = { id: null, name: "", kind: "email", to: "", number: "", phoneMethod: "voice", url: "", slackId: "", slackName: "", jira: EMPTY_JIRA,
   method: "POST", headers: [], template: "", events: [], enabled: true };
 
 function fromChannel(c: Channel): Draft {
-  return { id: c.id, name: c.name, kind: c.kind, to: (c.config.to ?? []).join(", "), url: c.config.url ?? "",
+  return { id: c.id, name: c.name, kind: c.kind, to: (c.config.to ?? []).join(", "),
+    number: c.config.number ?? "", phoneMethod: c.config.method === "sms" ? "sms" : "voice", url: c.config.url ?? "",
     slackId: c.config.channel_id ?? "", slackName: c.config.channel_name ?? "",
     jira: { site: c.config.site ?? "", email: c.config.email ?? "", token: c.config.api_token ?? "",
       project: c.config.project_key ?? "", issueType: c.config.issue_type ?? "Task",
       labels: (c.config.labels ?? []).join(" "), done: c.config.done_transition ?? "" },
-    method: c.config.method ?? "POST", headers: Object.entries(c.config.headers ?? {}),
+    method: c.kind === "webhook" ? (c.config.method as Draft["method"]) ?? "POST" : "POST", headers: Object.entries(c.config.headers ?? {}),
     template: c.config.body_template ?? "", events: c.config.events ?? [], enabled: c.enabled };
 }
 
 function toConfig(d: Draft): ChannelConfig {
   if (d.kind === "email") return { to: d.to.split(",").map((x) => x.trim()).filter(Boolean) };
+  if (d.kind === "phone") return { number: d.number.trim(), method: d.phoneMethod };
   if (d.kind === "slack") return { channel_id: d.slackId, channel_name: d.slackName };
   if (d.kind === "jira") {
     const j = d.jira;
@@ -83,6 +86,7 @@ export function Channels() {
   const [formError, setFormError] = useState<string | null>(null);
   const [results, setResults] = useState<Record<string, string>>({});
   const manage = can("config:write");
+  const admin = can("admin");
   const set = (patch: Partial<Draft>) => setDraft((d) => (d ? { ...d, ...patch } : d));
 
   const save = async () => {
@@ -128,7 +132,7 @@ export function Channels() {
         <h2>Channels</h2>
         {manage && !draft && <button className="btn-primary" onClick={() => { setDraft({ ...EMPTY }); setCreated(null); }}><Icon name="plus" size={15} /> New channel</button>}
       </div>
-      <p className="glance">Destinations that are not a person: a shared mailbox, a Slack channel through the Shorthop Slack app (one live message per incident, with buttons), a Jira project (one issue per incident, commented as it changes and closed when it resolves), or a webhook — Teams, Discord, Telegram, or your own endpoint. People are reached by their own contact rules.</p>
+      <p className="glance">Destinations that are not a person: a shared mailbox, a Slack channel through the Shorthop Slack app (one live message per incident, with buttons), a Jira project (one issue per incident, commented as it changes and closed when it resolves), a phone number such as an operations desk, or a webhook — Teams, Discord, Telegram, or your own endpoint. People are reached by their own contact rules.</p>
 
       {created?.secret && (
         <ShowOnce label={`Signing secret for ${created.name}`} value={created.secret}>
@@ -140,14 +144,20 @@ export function Channels() {
         <form className="card pad form-stack narrow" onSubmit={(e) => { e.preventDefault(); save(); }}>
           <Field label="Name"><input required maxLength={200} value={draft.name} onChange={(e) => set({ name: e.target.value })} placeholder="ops mailbox" /></Field>
           {!draft.id && (
-            <div className="seg">
-              {(["email", "slack", "jira", "webhook"] as const).map((k) => <button key={k} type="button" className={`seg-btn${draft.kind === k ? " active" : ""}`} onClick={() => set({ kind: k })}>{({ email: "Email", slack: "Slack app", jira: "Jira", webhook: "Webhook" })[k]}</button>)}
+            <div className="seg seg-wrap">
+              {(["email", "slack", "jira", "phone", "webhook"] as const).filter((k) => k !== "phone" || admin).map((k) => <button key={k} type="button" className={`seg-btn${draft.kind === k ? " active" : ""}`} onClick={() => set({ kind: k })}>{({ email: "Email", slack: "Slack app", jira: "Jira", phone: "Phone number", webhook: "Webhook" })[k]}</button>)}
             </div>
           )}
           {draft.kind === "slack" ? (
             <SlackChannelPicker id={draft.slackId} onPick={(slackId, slackName) => set({ slackId, slackName, name: draft.name || slackName })} />
           ) : draft.kind === "jira" ? (
             <JiraFields value={draft.jira} editing={!!draft.id} onChange={(jira) => set({ jira })} />
+          ) : draft.kind === "phone" ? (
+            <>
+              <Field label="Number" hint="With its country code. For a number that is nobody's own; people are called on the number in their profile."><input required type="tel" value={draft.number} onChange={(e) => set({ number: e.target.value })} placeholder="+46 70 123 45 67" /></Field>
+              <Field label="How"><select value={draft.phoneMethod} onChange={(e) => set({ phoneMethod: e.target.value as Draft["phoneMethod"] })}><option value="voice">Call it</option><option value="sms">Text it</option></select></Field>
+              <p className="muted small">Uses the providers under Texts and calls. It is never told that an incident is resolved.</p>
+            </>
           ) : draft.kind === "email" ? (
             <Field label="Send to" hint="Comma-separated, up to 20 addresses."><input required value={draft.to} onChange={(e) => set({ to: e.target.value })} placeholder="ops@example.com" /></Field>
           ) : (
@@ -204,7 +214,7 @@ export function Channels() {
           {draft.id && <label className="check"><input type="checkbox" checked={draft.enabled} onChange={(e) => set({ enabled: e.target.checked })} /> Enabled</label>}
           <ErrorNotice>{formError}</ErrorNotice>
           <div className="detail-actions">
-            <button className="btn-primary" disabled={!draft.name.trim() || !(draft.kind === "email" ? draft.to.trim() : draft.kind === "slack" ? draft.slackId
+            <button className="btn-primary" disabled={!draft.name.trim() || !(draft.kind === "email" ? draft.to.trim() : draft.kind === "phone" ? draft.number.trim() : draft.kind === "slack" ? draft.slackId
               : draft.kind === "jira" ? draft.jira.site.trim() && draft.jira.token && draft.jira.project.trim() : draft.url.trim())}>{draft.id ? "Save" : "Create"}</button>
             <button type="button" className="btn-ghost" onClick={() => setDraft(null)}>Cancel</button>
           </div>
@@ -226,13 +236,14 @@ export function Channels() {
               </div>
               <p className="small cell-wrap" style={{ margin: "0.3rem 0 0" }}>
                 {c.kind === "email" ? c.config.to?.join(", ")
+                  : c.kind === "phone" ? <>{c.config.method === "sms" ? "texts" : "calls"} {c.config.number}</>
                   : c.kind === "slack" ? <>#{c.config.channel_name || c.config.channel_id} <span className="muted">· posted by the Slack app, kept up to date, with buttons</span></>
                   : c.kind === "jira" ? <>{c.config.project_key} · {c.config.issue_type} on <code>{c.config.site}</code> <span className="muted">· one issue per incident, commented, closed on resolve</span></>
                     : <code>{c.config.method ?? "POST"} {c.config.url}</code>}
               </p>
               {results[c.id] && <p className={`small ${results[c.id].startsWith("✓") ? "ok-ink" : "error"}`}>{results[c.id]}</p>}
             </div>
-            {manage && (
+            {manage && (c.kind !== "phone" || admin) && (
               <div className="row-actions">
                 <button className="btn-ghost btn-sm" onClick={() => test(c)}><Icon name="megaphone" size={14} /> Send test</button>
                 <button className="btn-ghost btn-sm" onClick={() => { setDraft(fromChannel(c)); setCreated(null); }}>Edit</button>
@@ -243,6 +254,7 @@ export function Channels() {
           </li>
         ))}
       </ul>
+      {admin && <PhoneProviders />}
     </div>
   );
 }

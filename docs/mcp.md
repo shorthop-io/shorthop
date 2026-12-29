@@ -3,7 +3,7 @@
 Shorthop is an MCP server, so an assistant such as Claude can read your alerts and their
 history, and — if you allow it — acknowledge, resolve and silence.
 
-1. **My account → API & MCP**: create a token with `alerts:read` (add `alerts:write` to let the
+1. **API & MCP** in the menu: create a token with `alerts:read` (add `alerts:write` to let the
    assistant act).
 2. Add it to Claude Code:
 

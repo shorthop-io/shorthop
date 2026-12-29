@@ -8,6 +8,8 @@ bcrypt>=4.1.0
 # SSO (app/oidc.py) — ID-token verification against the provider's JWKS.
 PyJWT[crypto]>=2.8.0
 requests>=2.31.0
+# How long a phone number is in each country (app/telephony.py number_problem).
+phonenumbers>=9.0
 waitress>=3.0
 prometheus-client>=0.20
 # Reading Prometheus's own config (external labels) for the shadow comparison.

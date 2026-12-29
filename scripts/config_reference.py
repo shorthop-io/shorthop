@@ -20,7 +20,7 @@ OUT = ROOT / "docs" / "configuration.md"
 # Internal-only knobs that a self-hoster should never need; kept out of the public reference.
 HIDDEN = {"SQL_ECHO", "DEBUG", "SCHEDULER_ENABLED", "POSTGRESQL_PASSWORD"}
 # Settings that are secrets: shown, but flagged so nobody puts them in a values file.
-SECRETS = {"SECRET_KEY", "POSTGRES_PASSWORD", "POSTGRESQL_PASSWORD", "SMTP_PASSWORD", "RELAY_KEY",
+SECRETS = {"SECRET_KEY", "POSTGRES_PASSWORD", "POSTGRESQL_PASSWORD", "SMTP_PASSWORD", "RELAY_KEY", "PHONE_SECRET",
            "GOOGLE_CLIENT_SECRET", "OIDC_CLIENT_SECRET", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "METRICS_TOKEN",
            "EXPO_ACCESS_TOKEN"}
 

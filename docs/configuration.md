@@ -115,6 +115,12 @@ values file or a repository.
 | `DISPATCH_INTERVAL_SECONDS` | `5` | The fast loop: due escalation steps and pending notifications. Separate from the 30 s housekeeping tick because a page that waits 30 s for the loop to come round is a slow page. |
 | `DELIVERY_MAX_ATTEMPTS` | `5` | Tries per notification before it is marked failed. |
 | `DELIVERY_RETRY_BASE_SECONDS` | `30` | Back-off between tries (doubles each time). |
+| `MESSAGES_INTERVAL_SECONDS` | `5` | Messages: how often the messages loop sends non-alert messages (POST /api/v1/messages). Its own loop and outbox, so a backlog of reports never delays a page. |
+| `MESSAGES_PER_TICK` | `20` | Message deliveries sent per messages-loop tick, per replica. |
+| `MESSAGES_PER_MINUTE` | `60` | Messages one key may send per minute; more is answered 429 with Retry-After. |
+| `MESSAGES_MAX_PENDING` | `500` | Deliveries one key may have waiting; more is answered 429, so a runaway job cannot fill the queue. |
+| `MESSAGE_RETENTION_DAYS` | `30` | Messages are not history: deleted with their deliveries after this many days. |
+| `MESSAGE_MAX_BYTES` | `5242880` | Attachment bytes (decoded) one message may carry, all attachments together. 5 MB: SES refuses raw mail over 10 MB, and base64 grows the bytes by a third. |
 | `SUPPRESSED_RECHECK_SECONDS` | `60` | A step whose alerts are all silenced or inhibited is held, not skipped, and re-checked this often — so when the silence ends, paging resumes where it was. |
 | `SMTP_HOST` | — | Email over SMTP. Unset SMTP_HOST = email delivery off (notifications are logged as failed with a reason, never silently dropped). |
 | `SMTP_PORT` | `587` | SMTP port (587 STARTTLS, 465 TLS). |
@@ -124,10 +130,25 @@ values file or a repository.
 | `SMTP_STARTTLS` | `true` | Use STARTTLS. |
 | `WEBHOOK_PRIVATE_HOSTS` | — | Webhook channels may not point at private, loopback or link-local addresses (the server would otherwise be a way into its own network). Hosts listed here are exempt — e.g. an internal chat server. Exact host names or IPs. Overridable on the Settings page. |
 | `EXPO_ACCESS_TOKEN` 🔒 | — | Optional: Expo's "enhanced push security" access token. Unset works with Expo's defaults. |
-| `RELAY_URL` | — | Push relay (app/relay.py). Both set = phones register with the relay and pages go through it (how a self-hosted install reaches the published app). Unset = straight to Expo with this install's own credentials. Overridable on the admin Settings page. |
+| `RELAY_URL` | — | Push relay. Both set = phones register with the relay and pages go through it (how a self-hosted install reaches the published app). Unset = straight to Expo with this install's own credentials. Overridable on the admin Settings page. |
 | `RELAY_KEY` 🔒 | — | Your installation key (shr_…) from https://account.shorthop.io. |
 | `RELAY_SEND_CONTENT` | `true` | Whether a page through the relay carries the incident's title and summary, so the lock screen says WHAT fired or resolved. Off = the relay only ever gets an incident id and the phone shows a generic "an incident needs your attention". Overridable on the admin Settings page. |
 | `RELAY_SYNC_INTERVAL_SECONDS` | `3600` | How often the leader tells the relay which phones checked in, and reads back its warnings. |
+
+## SMS and phone calls
+
+| Variable | Default | What it does |
+|---|---|---|
+| `PHONE_PROVIDER` | — | Your own account at a provider: 46elks or twilio. Used only until a provider is added on the Channels page, where there can be several, of more kinds, with a backup order. Shorthop talks to them directly; nothing goes through the push relay. Unset = no texts or calls. |
+| `PHONE_USER` | — | 46elks: the API username. Twilio: an API key SID (SK…), or the account SID (AC…). |
+| `PHONE_SECRET` 🔒 | — | 46elks: the API password. Twilio: the API key's secret, or the account's auth token. |
+| `PHONE_ACCOUNT` | — | Twilio only: the account SID (AC…), when PHONE_USER is an API key. |
+| `PHONE_SMS_FROM` | — | Who a text is from: a number of yours (+46…), or a name of at most 11 letters and digits where the country allows it. |
+| `PHONE_VOICE_FROM` | — | The number that calls (+46…), one your provider lets you call from. Empty = no calls. |
+| `PHONE_SOUND_URL` | — | 46elks only, which cannot read text aloud: a sound file (https, MP3 / WAV / OGG) to play when somebody answers. Empty = tones. |
+| `PHONE_SEND_CONTENT` | `true` | Whether a text or call says WHAT fired. Off = only that an incident needs attention. |
+| `PHONE_MAX_SMS_PER_HOUR` | `30` | Texts one person can get in an hour; past that the page fails with that reason, and email is used. A flood of incidents is otherwise a flood of texts, each paid for. |
+| `PHONE_CALL_GAP_SECONDS` | `120` | The least time between two calls to one person. A call due sooner waits, and is dropped if the incident is acknowledged meanwhile. |
 
 ## Slack app
 
@@ -137,7 +158,7 @@ values file or a repository.
 | `SLACK_APP_TOKEN` 🔒 | — | Slack app-level token (xapp-…), for Socket Mode. |
 | `SLACK_RECONCILE_SECONDS` | `30` | How often each replica re-reads the Slack settings and (re)connects if they changed. |
 | `SLACK_COMMAND` | `/shorthop` | The slash command the app manifest declares. |
-| `INCIDENT_LEVELS` | — | Incident levels (core/levels.py) as JSON; unset = P1–P4 → critical/high/warning/info. |
+| `INCIDENT_LEVELS` | — | Incident levels as JSON; unset = P1–P4 → critical/high/warning/info. |
 | `METRICS_TOKEN` 🔒 | — | If set, /metrics needs `Authorization: Bearer <token>`. |
 
 ## AI triage
@@ -145,7 +166,7 @@ values file or a repository.
 | Variable | Default | What it does |
 |---|---|---|
 | `TRIAGE_INTERVAL_SECONDS` | `5` | How often the triage loop works queued jobs. Its OWN loop, apart from dispatch: an agent that hangs for the webhook timeout costs a late note, never a late page. |
-| `TRIAGE_BUILTIN_ENABLED` | `true` | The built-in engine (P4): Shorthop runs the agent itself. The kill switch for every profile in mode "builtin" at once; overridable on the AI triage page by an admin. |
+| `TRIAGE_BUILTIN_ENABLED` | `true` | The built-in engine: Shorthop runs the agent itself. The kill switch for every profile in mode "builtin" at once; overridable on the AI triage page by an admin. |
 | `TRIAGE_LLM_TIMEOUT_SECONDS` | `120` | One request to the model may take at most this long (seconds). |
 | `TRIAGE_MCP_TIMEOUT_SECONDS` | `20` | One call to an MCP server may take at most this long (seconds). |
 

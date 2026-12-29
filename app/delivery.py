@@ -22,19 +22,19 @@ from urllib.parse import urlparse
 
 import requests
 from prometheus_client import Counter
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from . import alerts as alert_ops
 from . import config as cfg
-from . import relay, settings
+from . import push_outcomes, relay, settings, telephony
 from .db import SessionLocal
-from .models import Channel, Device, Incident, Notification, Silence, now
+from .models import Channel, Device, Incident, Notification, Silence, User, aware, now
 
 logger = logging.getLogger(__name__)
 
 SENT = Counter("shorthop_notifications_total", "Notification delivery attempts, by kind and outcome.",
                ["kind", "outcome"])
-for _k in ("email", "webhook", "push", "slack"):
+for _k in ("email", "webhook", "push", "slack", "sms", "voice"):
     for _o in ("sent", "retry", "failed", "silenced"):
         SENT.labels(_k, _o)
 
@@ -45,6 +45,11 @@ EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send"
 
 class DeliveryError(Exception):
     """Caller-safe reason, stored on the notification row."""
+
+
+class PhoneUnreachable(DeliveryError):
+    """No retry will help: something has to change first (on the phone, its account, the settings). The page
+    fails at once, so the person is reached another way now instead of minutes later."""
 
 
 # --- message content -------------------------------------------------------------------
@@ -128,7 +133,10 @@ def _email(inc: Incident, event: str) -> tuple[str, str]:
 
 # --- transports ------------------------------------------------------------------------
 
-def send_email(to: str, subject: str, body: str) -> None:
+def send_email(to: str, subject: str, body: str, html: str | None = None,
+               attachments: list[tuple[str, str, bytes]] = ()) -> None:
+    """Plain text, or text with an HTML alternative (a message's `html`), plus attachments
+    as (filename, content type, bytes)."""
     smtp = settings.smtp()  # the Settings page, falling back to the environment
     if not smtp.host or not smtp.sender:
         raise DeliveryError("email is not configured (Settings → Email: server and From address)")
@@ -138,6 +146,11 @@ def send_email(to: str, subject: str, body: str) -> None:
     # OX Agent: Header Injection prevented — CR/LF stripped from the header value
     msg["Subject"] = subject.replace("\r", " ").replace("\n", " ")
     msg.set_content(body)
+    if html:
+        msg.add_alternative(html, subtype="html")
+    for name, ctype, data in attachments:
+        maintype, _, subtype = ctype.partition("/")
+        msg.add_attachment(data, maintype=maintype, subtype=subtype, filename=name)
     try:
         if smtp.port == 465:
             server = smtplib.SMTP_SSL(smtp.host, smtp.port, timeout=20)
@@ -317,6 +330,15 @@ def render_template(template: str, body: dict, known_labels: set[str] | None = N
 
 
 def send_webhook(config: dict, body: dict, secret: str | None) -> None:
+    template = config.get("body_template")
+    raw = (render_template(template, body) if template
+           else json.dumps(body, separators=(",", ":"), default=str).encode())
+    post_webhook(config, raw, body.get("event", ""), secret)
+
+
+def post_webhook(config: dict, raw: bytes, event: str, secret: str | None) -> None:
+    """Send an already-built body to a webhook channel: the method, the channel's own headers,
+    the signature. Shared by pages and messages (app/messages.py)."""
     url = str(config.get("url") or "")
     err = webhook_destination_error(url)
     if err:
@@ -324,15 +346,12 @@ def send_webhook(config: dict, body: dict, secret: str | None) -> None:
     method = str(config.get("method") or "POST").upper()
     if method not in WEBHOOK_METHODS:
         raise DeliveryError(f"unsupported method {method}")
-    template = config.get("body_template")
-    raw = (render_template(template, body) if template
-           else json.dumps(body, separators=(",", ":"), default=str).encode())
     ts = str(int(time.time()))
     headers = {"Content-Type": "application/json", "User-Agent": "shorthop"}
     for k, v in (config.get("headers") or {}).items():
         if k.lower() not in RESERVED_HEADERS:
             headers[k] = v
-    headers.update({"X-Shorthop-Event": body.get("event", ""), "X-Shorthop-Timestamp": ts})
+    headers.update({"X-Shorthop-Event": event, "X-Shorthop-Timestamp": ts})
     if secret:
         # Signed over "<timestamp>.<body>" so a captured request cannot be replayed later
         # with a fresh timestamp.
@@ -387,13 +406,13 @@ def push_prefs(dev: Device) -> dict:
                               ("interruption", dev.push_interruption)) if v}
 
 
-def send_push(db, device_id: str, inc: Incident, event: str) -> None:
+def send_push(db, device_id: str, inc: Incident, event: str) -> int | None:
+    """Page one phone. Returns the relay's id for the push when its outcome can be asked for."""
     dev = db.get(Device, device_id)
     if dev is None or dev.revoked or not dev.push_token:
-        raise DeliveryError("that phone is unpaired or has no push token")
+        raise PhoneUnreachable("that phone is unpaired or has no push token")
     if relay.configured():
-        _send_push_via_relay(dev, inc, event)
-        return
+        return _send_push_via_relay(dev, inc, event)
     title, body = push_text(inc, event)
     prefs = push_prefs(dev)
     if prefs.get("label"):
@@ -434,10 +453,12 @@ def send_push(db, device_id: str, inc: Incident, event: str) -> None:
         err = (ticket.get("details") or {}).get("error") or ticket.get("message") or "rejected"
         if err == "DeviceNotRegistered":
             dev.push_token = None  # the app was removed; stop trying this phone
+            raise PhoneUnreachable(f"Expo push: {err}")
         raise DeliveryError(f"Expo push: {err}")
+    return None
 
 
-def _send_push_via_relay(dev: Device, inc: Incident, event: str) -> None:
+def _send_push_via_relay(dev: Device, inc: Incident, event: str) -> int | None:
     """Page a phone through the push relay. The relay gets the incident id, the event and —
     unless the admin turned it off — the lock-screen title and body (push_text). Never labels;
     the app fetches the full incident from this server on open.
@@ -446,8 +467,9 @@ def _send_push_via_relay(dev: Device, inc: Incident, event: str) -> None:
     log shows the reason. Changes to `dev` are committed with the notification's outcome."""
     relay.sync_device(dev)   # a phone paired while the relay was down registers on its first page
     if dev.relay_status == "signed_out":
-        raise DeliveryError("push relay: this phone was signed out after going unused — "
-                            "opening the Shorthop app on it signs it in again")
+        raise PhoneUnreachable(dev.relay_message or "signed out of the push relay")
+    if dev.relay_status == "refused":
+        raise PhoneUnreachable(f"push relay: {dev.relay_message or 'this phone was refused'}")
     if dev.relay_status != "registered":
         raise DeliveryError(f"push relay: {dev.relay_message or 'this phone is not registered'}")
     try:
@@ -456,15 +478,14 @@ def _send_push_via_relay(dev: Device, inc: Incident, event: str) -> None:
     except relay.RelayError as e:
         raise DeliveryError(f"push relay: {e}") from None
     if r.outcome == "ok":
-        return
+        return r.delivery_id
     if r.outcome == "unregistered" or r.reason == "unregistered":
         # The app was removed from the phone; the relay has already freed the seat.
-        relay.mark_signed_out_unused(dev, "unregistered")
-        raise DeliveryError("Expo push: DeviceNotRegistered")
+        relay.mark_signed_out(dev, "unregistered")
+        raise PhoneUnreachable("Expo push: DeviceNotRegistered")
     if r.outcome == "signed_out" and r.reason == "stale":
-        relay.mark_signed_out_unused(dev, "stale")
-        raise DeliveryError("push relay: this phone was signed out after going unused — "
-                            "opening the Shorthop app on it signs it in again")
+        relay.mark_signed_out(dev, "stale")
+        raise PhoneUnreachable(dev.relay_message)
     if r.outcome == "signed_out":
         # The relay signed the phone out (e.g. not heard from for 60 days). Forget the
         # registration; the next attempt signs it in again.
@@ -474,9 +495,46 @@ def _send_push_via_relay(dev: Device, inc: Incident, event: str) -> None:
     raise DeliveryError(f"push relay: {r.outcome}{': ' + r.error if r.error else ''}")
 
 
+def send_phone(db, n: Notification, inc: Incident) -> None:
+    """Text or call a person, or a phone channel's number. Read now, so a corrected number is
+    used at once."""
+    if n.destination.startswith("channel:"):
+        ch = db.get(Channel, n.destination.removeprefix("channel:"))
+        if ch is None or ch.kind != "phone":
+            raise PhoneUnreachable("the channel no longer exists")
+        number = (ch.config or {}).get("number")
+    else:
+        user = db.get(User, n.destination.removeprefix("user:"))
+        if user is None or user.disabled:
+            raise PhoneUnreachable("that person no longer has an account here")
+        number = user.phone
+    if n.kind == "sms":
+        hour = db.scalar(select(func.count()).select_from(Notification).where(
+            Notification.kind == "sms", Notification.destination == n.destination,
+            Notification.sent_at > now() - dt.timedelta(hours=1)))
+        if hour >= cfg.PHONE_MAX_SMS_PER_HOUR:
+            raise PhoneUnreachable(f"{hour} texts went there in the last hour already")
+    title, body = push_text(inc, n.event)
+    if n.kind == "voice":
+        body = _alert_text(inc)     # what a person half asleep can take in
+    try:
+        n.via = telephony.send(n.kind, number, title, body, _incident_url(inc))
+    except telephony.PhoneError as e:
+        raise (PhoneUnreachable if e.final else DeliveryError)(str(e)) from None
+
+
+def _called_just_now(db, n: Notification) -> dt.datetime | None:
+    """When this call may go, if the person was called too recently; else None."""
+    last = db.scalar(select(func.max(Notification.sent_at)).where(
+        Notification.kind == "voice", Notification.destination == n.destination))
+    ready = aware(last) + dt.timedelta(seconds=cfg.PHONE_CALL_GAP_SECONDS) if last else None
+    return ready if ready and ready > now() else None
+
+
 # --- the loop ----------------------------------------------------------------------------
 
-def _send(db, n: Notification) -> None:
+def _send(db, n: Notification) -> int | None:
+    """Send one page. Returns the relay's delivery id for a push, when there is one."""
     inc = db.get(Incident, n.incident_id)
     if n.kind == "email":
         subject, body = _email(inc, n.event)
@@ -487,7 +545,9 @@ def _send(db, n: Notification) -> None:
             raise DeliveryError("the channel no longer exists")
         send_webhook(ch.config or {}, payload(inc, n.event), ch.secret)
     elif n.kind == "push":
-        send_push(db, n.destination, inc, n.event)
+        return send_push(db, n.destination, inc, n.event)
+    elif n.kind in ("sms", "voice"):
+        send_phone(db, n, inc)
     elif n.kind == "slack":
         from . import slack
         try:
@@ -502,6 +562,7 @@ def _send(db, n: Notification) -> None:
             raise DeliveryError(f"Jira: {e}") from None
     else:
         raise DeliveryError(f"unknown kind {n.kind}")
+    return None
 
 
 def _event_not_wanted(db, n: Notification) -> bool:
@@ -560,38 +621,47 @@ def deliver_pending(limit: int = 50) -> int:
             break
         handled.add(n.id)
         try:
-            _deliver_one(db, n)
+            unreached = _deliver_one(db, n)
             db.commit()
+            if unreached:
+                push_outcomes.push_failed(db, n.id)
         except Exception:  # noqa: BLE001 — never let one row stop the queue
             db.rollback()
             logger.exception("notification %s: could not record the outcome", n.id)
     return len(handled)
 
 
-def _deliver_one(db, n: Notification) -> None:
+def _deliver_one(db, n: Notification) -> bool:
+    """Try one page. True = it is not getting through, so (once committed) see whether the
+    person can be reached another way; said once per page."""
     if n.until_ack and n.event in ("triggered", "escalated"):
         inc = db.get(Incident, n.incident_id)
         if inc is None or inc.status != "triggered":
             who = (inc.acked_by or inc.resolved_by) if inc else None
             n.status = "suppressed"
             n.error = f"{inc.status if inc else 'gone'}{' by ' + who if who else ''} before this delayed page was due"
-            return
+            return False
     if _event_not_wanted(db, n):
         n.status, n.error = "suppressed", f"the channel does not send '{n.event}' events"
-        return
+        return False
     why = _silenced(db, n)
     if why:
         n.status, n.error = "suppressed", why
         SENT.labels(n.kind, "silenced").inc()
-        return
+        return False
+    if n.kind == "voice" and (wait := _called_just_now(db, n)):
+        # It waits like any delayed page: whoever answers the first call may acknowledge.
+        n.next_attempt_at, n.until_ack = wait, True
+        return False
     n.attempts += 1
     try:
-        _send(db, n)
+        delivery_id = _send(db, n)
         n.status, n.sent_at, n.error = "sent", now(), None
+        push_outcomes.await_outcome(n, delivery_id)
         SENT.labels(n.kind, "sent").inc()
     except DeliveryError as e:
         n.error = str(e)
-        if n.attempts >= cfg.DELIVERY_MAX_ATTEMPTS:
+        if n.attempts >= cfg.DELIVERY_MAX_ATTEMPTS or isinstance(e, PhoneUnreachable):
             n.status = "failed"
             SENT.labels(n.kind, "failed").inc()
             logger.warning("notification %s failed for good: %s", n.id, e)
@@ -605,3 +675,6 @@ def _deliver_one(db, n: Notification) -> None:
         n.next_attempt_at = now() + dt.timedelta(seconds=cfg.DELIVERY_RETRY_BASE_SECONDS)
         if n.attempts >= cfg.DELIVERY_MAX_ATTEMPTS:
             n.status = "failed"
+    # At the second failed try (retries go on beside it), or when it fails for good before that.
+    tries = push_outcomes.TRIES_BEFORE_FALLBACK
+    return n.status != "sent" and (n.attempts == tries or (n.status == "failed" and n.attempts < tries))

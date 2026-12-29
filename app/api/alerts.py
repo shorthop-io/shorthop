@@ -52,7 +52,7 @@ def _act(fn, *args, **kwargs):
         abort(409, message=str(e))
 
 
-def _labels(raw: list[str]) -> dict[str, str]:
+def label_filters(raw: list[str]) -> dict[str, str]:
     out = {}
     for item in raw:
         if "=" not in item:
@@ -69,8 +69,8 @@ def _labels(raw: list[str]) -> dict[str, str]:
 def list_alerts(args):
     """Alerts, newest first. `status=open` (default) is everything not yet resolved."""
     rows = alert_ops.list_occurrences(
-        status=args["status"], label_filters=_labels(args["label"]), q=args["q"],
-        team_id=args["team_id"], limit=args["limit"])
+        status=args["status"], label_filters=label_filters(args["label"]), q=args["q"],
+        team_id=args["team_id"], limit=args["limit"], routed=args["routed"])
     return _with_silences(rows)
 
 

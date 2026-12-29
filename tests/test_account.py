@@ -17,7 +17,7 @@ def test_rules_pure():
     with pytest.raises(contact.RuleError):
         contact.validate([])
     with pytest.raises(contact.RuleError):
-        contact.validate([{"method": "sms"}])
+        contact.validate([{"method": "pigeon"}])
     with pytest.raises(contact.RuleError):
         contact.validate([{"method": "push", "delay_minutes": 999}])
     rules = contact.validate([{"method": "email", "delay_minutes": 5},

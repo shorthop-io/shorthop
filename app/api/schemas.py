@@ -125,6 +125,8 @@ class AlertListArgs(_In):
     team_id = fields.Str(load_default=None)
     # label=key=value, repeatable
     label = fields.List(fields.Str(), load_default=list)
+    # false = only alerts that matched no route: recorded, but nobody was paged.
+    routed = fields.Bool(load_default=None, allow_none=True)
     limit = fields.Int(load_default=100, validate=validate.Range(min=1, max=1000))
 
 
@@ -212,6 +214,9 @@ class MeSchema(UserSchema):
     contact_rules = fields.Method("_rules")
     contact_rules_default = fields.Method("_rules_default")
     contact_gap = fields.Method("_gap")
+    # Can this install text / call people at all? (Channels → Texts and calls)
+    sms_available = fields.Method("_sms")
+    voice_available = fields.Method("_voice")
     # The longest a silence may last here (MAX_SILENCE_DAYS) — the UIs offer up to this.
     max_silence_days = fields.Method("_max_silence")
 
@@ -222,6 +227,14 @@ class MeSchema(UserSchema):
     def _rules(self, obj):
         from ..core import contact
         return obj.contact_rules or contact.DEFAULT_RULES
+
+    def _sms(self, obj):
+        from .. import telephony
+        return telephony.ready("sms")
+
+    def _voice(self, obj):
+        from .. import telephony
+        return telephony.ready("voice")
 
     def _rules_default(self, obj):
         return not obj.contact_rules
@@ -334,13 +347,15 @@ class IntegrationSchema(Schema):
     # Shorthop Watch forwarding. The ping URL itself is a credential and is never returned.
     watch_check_id = fields.Str(allow_none=True)
     watch_forwarded_at = fields.DateTime(allow_none=True)
+    allowed_channels = fields.List(fields.Str(), allow_none=True)
     shadow_status = fields.Method("_shadow")
     ingest_path = fields.Method("_path")
 
     def _path(self, obj):
         return {"prometheus": "/ingest/prometheus/api/v2/alerts",
                 "alertmanager": "/ingest/alertmanager",
-                "webhook": "/ingest/webhook"}.get(obj.kind, "")
+                "webhook": "/ingest/webhook",
+                "messages": "/api/v1/messages"}.get(obj.kind, "")
 
     def _shadow(self, obj):
         # The raw keys are bookkeeping for the next comparison, not something to show.
@@ -355,11 +370,13 @@ class IntegrationCreatedSchema(IntegrationSchema):
 class IntegrationCreateSchema(_In):
     name = fields.Str(required=True, validate=validate.Length(min=1, max=200))
     kind = fields.Str(required=True, validate=validate.OneOf(
-        ["prometheus", "alertmanager", "webhook"]))
+        ["prometheus", "alertmanager", "webhook", "messages"]))
     team_id = fields.Str(load_default=None)
     extra_labels = fields.Dict(keys=fields.Str(), values=fields.Str(), load_default=dict)
     signature_ignore = fields.List(fields.Str(), load_default=None)
     prometheus_url = fields.Str(load_default=None, allow_none=True, validate=validate.Length(max=500))
+    # kind=messages: the channel ids the key may send to (at least one).
+    allowed_channels = fields.List(fields.Str(), load_default=None, allow_none=True)
 
 
 class IntegrationUpdateSchema(_In):
@@ -369,6 +386,7 @@ class IntegrationUpdateSchema(_In):
     signature_ignore = fields.List(fields.Str(), allow_none=True)
     enabled = fields.Bool()
     prometheus_url = fields.Str(allow_none=True, validate=validate.Length(max=500))
+    allowed_channels = fields.List(fields.Str(), allow_none=True)
 
 
 class AuditSchema(Schema):

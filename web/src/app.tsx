@@ -5,10 +5,23 @@ import { api, setCsrf, type Me } from "./api";
    Routing: plain History API. Few enough pages that a router library buys nothing, and the
    server already answers every non-API path with index.html. */
 
+/** Alerts had a list of their own until 2026-12; old links and bookmarks open Incidents with the
+ *  same search. One alert (/alerts/<id>) keeps its page and its address. */
+function current(): string {
+  const { pathname, search } = window.location;
+  if (!/^\/alerts\/?$/.test(pathname)) return pathname + search;
+  const sp = new URLSearchParams(search);
+  if (sp.get("status") === "firing") sp.set("status", "triggered");
+  sp.set("team", "all");  // the alert list was never narrowed to the caller's teams
+  const to = `/incidents?${sp}`;
+  window.history.replaceState(null, "", to);
+  return to;
+}
+
 export function usePath(): [string, (to: string) => void] {
-  const [path, setPath] = useState(window.location.pathname + window.location.search);
+  const [path, setPath] = useState(current);
   useEffect(() => {
-    const onPop = () => setPath(window.location.pathname + window.location.search);
+    const onPop = () => setPath(current());
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);

@@ -64,7 +64,7 @@ export function Insight() {
                         <tr key={r.signature}>
                           <td>
                             <div className="insight-name">
-                              <Link to={`/alerts?q=${encodeURIComponent(r.alertname)}&status=all`}><strong>{r.alertname || "(no alertname)"}</strong></Link>
+                              <Link to={`/incidents?status=all&team=all&q=${encodeURIComponent(r.alertname)}`}><strong>{r.alertname || "(no alertname)"}</strong></Link>
                               <SeverityBadge severity={r.severity} />
                               {r.flags.map((f) => <span key={f} className={`badge ${FLAG[f].tone}`} title={FLAG[f].hint}>{FLAG[f].label}</span>)}
                             </div>

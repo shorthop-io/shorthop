@@ -17,7 +17,9 @@ import datetime as dt
 import uuid
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
+    LargeBinary,
     DateTime,
     Float,
     ForeignKey,
@@ -26,6 +28,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -68,7 +71,7 @@ class User(Base):
     created_at: Mapped[dt.datetime] = mapped_column(TS, default=now)
     last_login_at: Mapped[dt.datetime | None] = mapped_column(TS, nullable=True)
     # The person's own settings (My account). timezone = IANA name for showing times; NULL =
-    # the browser's / phone's. phone = for an SMS/voice fallback later. contact_rules = how they
+    # the browser's / phone's. phone = for texts and calls (app/telephony.py). contact_rules = how they
     # are paged (app/core/contact.py); NULL = the default (email + every phone, at once).
     timezone: Mapped[str | None] = mapped_column(String(64), nullable=True)
     phone: Mapped[str | None] = mapped_column(String(40), nullable=True)
@@ -169,7 +172,7 @@ class Integration(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     name: Mapped[str] = mapped_column(String(200), unique=True)
-    # prometheus | alertmanager | webhook
+    # prometheus | alertmanager | webhook | messages (a sender of non-alert messages, M6)
     kind: Mapped[str] = mapped_column(String(20))
     team_id: Mapped[str | None] = mapped_column(
         ForeignKey("teams.id", ondelete="SET NULL"), nullable=True
@@ -200,6 +203,9 @@ class Integration(Base):
     watch_check_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     watch_ping_url: Mapped[str | None] = mapped_column(String(300), nullable=True)
     watch_forwarded_at: Mapped[dt.datetime | None] = mapped_column(TS, nullable=True)
+    # kind=messages only: the channel ids this key may send to. A caller names channels, never
+    # addresses, so a leaked key can reach only these. None for every other kind.
+    allowed_channels: Mapped[list | None] = mapped_column(JSONType, nullable=True)
 
 
 # --- alerts ------------------------------------------------------------------------
@@ -398,10 +404,18 @@ class EscalationPolicy(Base):
     steps = [{"delay_minutes": 0, "targets": [{"type": "user"|"team"|"channel", "id": "…"}]}, …]
     Step 0 runs when the incident opens; each later step runs `delay_minutes` after the
     previous one, unless the incident was acknowledged or resolved in between. `repeat` runs
-    the whole list again that many times.
+    the whole list again that many times. A step's optional `reach` ("push"|"sms"|"voice") pages
+    its people that way instead of by their own rules.
+
+    `is_default`: the one that pages its team when nobody named a policy (a ping, a move) and
+    the team has several. At most one per team, held by the index.
     """
 
     __tablename__ = "escalation_policies"
+    __table_args__ = (
+        Index("uq_policy_team_default", "team_id", unique=True,
+              sqlite_where=text("is_default"), postgresql_where=text("is_default")),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     name: Mapped[str] = mapped_column(String(200), unique=True)
@@ -410,6 +424,7 @@ class EscalationPolicy(Base):
     )
     steps: Mapped[list] = mapped_column(JSONType, default=list)
     repeat: Mapped[int] = mapped_column(Integer, default=0)
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     created_at: Mapped[dt.datetime] = mapped_column(TS, default=now)
 
 
@@ -625,6 +640,8 @@ class Channel(Base):
     kind=jira:    config = {"site", "email"?, "api_token" (write-only), "project_key",
                   "issue_type", "labels", "done_transition"?} — one issue per incident,
                   commented as it changes and closed when it resolves (app/jira.py).
+    kind=phone:   config = {"number": "+46…", "method": "voice"|"sms"} — a number that is nobody's
+                  own, such as an operations desk (app/telephony.py).
     """
 
     __tablename__ = "channels"
@@ -638,6 +655,23 @@ class Channel(Base):
     config: Mapped[dict] = mapped_column(JSONType, default=dict)
     secret: Mapped[str | None] = mapped_column(String(100), nullable=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[dt.datetime] = mapped_column(TS, default=now)
+
+
+class PhoneProvider(Base):
+    """An account that texts and calls people (app/telephony.py). Tried in order of `position`:
+    the next one is used when the one before it fails. `config` and `secrets` hold the fields
+    the kind declares (telephony.KINDS). ⚠️ `secrets` is write-only over the API."""
+
+    __tablename__ = "phone_providers"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    name: Mapped[str] = mapped_column(String(100), unique=True)
+    kind: Mapped[str] = mapped_column(String(20))
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    config: Mapped[dict] = mapped_column(JSONType, default=dict)
+    secrets: Mapped[dict] = mapped_column(JSONType, default=dict)
     created_at: Mapped[dt.datetime] = mapped_column(TS, default=now)
 
 
@@ -663,7 +697,10 @@ class Notification(Base):
     crash between the two re-sends at most, never silently drops."""
 
     __tablename__ = "notifications"
-    __table_args__ = (Index("ix_notification_pending", "status", "next_attempt_at"),)
+    __table_args__ = (
+        Index("ix_notification_pending", "status", "next_attempt_at"),
+        Index("ix_notification_receipt_due", "receipt_status", "receipt_check_at"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     incident_id: Mapped[str] = mapped_column(
@@ -671,7 +708,7 @@ class Notification(Base):
     )
     event: Mapped[str] = mapped_column(String(20))  # triggered | escalated | resolved | test
     step: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    kind: Mapped[str] = mapped_column(String(20))   # email | webhook | push | slack
+    kind: Mapped[str] = mapped_column(String(20))   # email | webhook | push | slack | jira | sms | voice
     # Who/what it is for, for the log: "user ann@example.com", "channel ops-slack".
     target: Mapped[str] = mapped_column(String(300))
     destination: Mapped[str] = mapped_column(String(500))  # an address or a URL
@@ -687,6 +724,18 @@ class Notification(Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[dt.datetime] = mapped_column(TS, default=now)
     sent_at: Mapped[dt.datetime | None] = mapped_column(TS, nullable=True)
+    # A push through the relay: the relay's id for it, and what Google / Apple said later
+    # (app/push_outcomes.py). NULL status = nothing to ask; pending | ok | error | unknown.
+    # `ok` = they accepted it, not that the phone showed it. `error` also sets status=failed.
+    relay_delivery_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    receipt_status: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    receipt_check_at: Mapped[dt.datetime | None] = mapped_column(TS, nullable=True)
+    # The app itself said the page had arrived. NULL = not known (an older app never says so).
+    received_at: Mapped[dt.datetime | None] = mapped_column(TS, nullable=True)
+    # When we stopped waiting for that and reached the person another way as well.
+    unconfirmed_at: Mapped[dt.datetime | None] = mapped_column(TS, nullable=True)
+    # A text or call: the provider that took it, and what happened with those tried before it.
+    via: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class SlackMessage(Base):
@@ -875,6 +924,9 @@ class Device(Base):
     push_label: Mapped[str | None] = mapped_column(String(40), nullable=True)
     push_channel: Mapped[str | None] = mapped_column(String(64), nullable=True)
     push_interruption: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # Does the app on it confirm the pages it gets? NULL = an older app, which never does; False =
+    # it says it does, and has yet to; True = it has. ⚠️ Only True makes its silence mean anything.
+    confirms: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
     user: Mapped[User] = relationship()
 
@@ -894,3 +946,233 @@ class RateWindow(Base):
     key_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     window_start: Mapped[dt.datetime] = mapped_column(TS, primary_key=True)
     count: Mapped[int] = mapped_column(Integer, default=0)
+
+
+# --- messages (M6) -----------------------------------------------------------------------
+#
+# Non-alert messages other services send through Shorthop (a report by email, a note to a
+# Slack channel). Kept apart from alerts on purpose: no fingerprint, incident, escalation or
+# silence, nothing in history — and their own outbox, so the paging outbox never waits on them.
+
+class Message(Base):
+    """One accepted `POST /api/v1/messages`. Not history: pruned after
+    MESSAGE_RETENTION_DAYS, with its deliveries."""
+
+    __tablename__ = "messages"
+    __table_args__ = (UniqueConstraint("integration_id", "idempotency_key",
+                                       name="uq_message_idempotency"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    integration_id: Mapped[str | None] = mapped_column(
+        ForeignKey("integrations.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    # The key's name when it was sent, so the log still says who after the key is deleted.
+    sender: Mapped[str] = mapped_column(String(200))
+    subject: Mapped[str | None] = mapped_column(String(250), nullable=True)
+    text: Mapped[str] = mapped_column(Text)
+    html: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Slack Block Kit, passed through to Slack channels only.
+    blocks: Mapped[list | None] = mapped_column(JSONType, nullable=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[dt.datetime] = mapped_column(TS, default=now, index=True)
+
+    deliveries: Mapped[list["MessageDelivery"]] = relationship(
+        back_populates="message", cascade="all, delete-orphan", order_by="MessageDelivery.channel_name")
+    attachments: Mapped[list["MessageAttachment"]] = relationship(
+        back_populates="message", cascade="all, delete-orphan", order_by="MessageAttachment.position")
+
+
+class MessageDelivery(Base):
+    """The messages outbox AND their delivery log: one row per channel of a message."""
+
+    __tablename__ = "message_deliveries"
+    __table_args__ = (Index("ix_message_delivery_pending", "status", "next_attempt_at"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    message_id: Mapped[str] = mapped_column(
+        ForeignKey("messages.id", ondelete="CASCADE"), index=True
+    )
+    channel_id: Mapped[str | None] = mapped_column(
+        ForeignKey("channels.id", ondelete="SET NULL"), nullable=True
+    )
+    channel_name: Mapped[str] = mapped_column(String(200))
+    kind: Mapped[str] = mapped_column(String(20))   # email | slack | webhook
+    # email: the one address this row is for (an email channel fans out per address, so one
+    # bad address does not hold up the rest). None for Slack and webhooks.
+    destination: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="pending")  # pending | sent | failed
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    next_attempt_at: Mapped[dt.datetime] = mapped_column(TS, default=now)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[dt.datetime] = mapped_column(TS, default=now)
+    sent_at: Mapped[dt.datetime | None] = mapped_column(TS, nullable=True)
+    # Slack: the ts of the posted text, so a retry after a failed file upload uploads again
+    # into the same thread instead of posting the text twice.
+    ref: Mapped[str | None] = mapped_column(String(100), nullable=True)
+
+    message: Mapped[Message] = relationship(back_populates="deliveries")
+
+
+class MessageAttachment(Base):
+    """A file sent with a message. The bytes stay until every delivery of the message is sent
+    (a failed one can still be retried), then are cleared; the name and size stay for the log."""
+
+    __tablename__ = "message_attachments"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    message_id: Mapped[str] = mapped_column(
+        ForeignKey("messages.id", ondelete="CASCADE"), index=True
+    )
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    name: Mapped[str] = mapped_column(String(200))
+    content_type: Mapped[str] = mapped_column(String(100))
+    size: Mapped[int] = mapped_column(Integer)
+    data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+
+    message: Mapped[Message] = relationship(back_populates="attachments")
+
+
+# --- Status pages (M7) --------------------------------------------------------------------------
+
+class StatusPage(Base):
+    """A set of components customers would recognise. Inside only until it has a `slug` and
+    `published`; from then on every change bumps `revision`, and app/status_publish.py sends the
+    whole public snapshot to the relay. The columns below are that outbox: one row, one snapshot,
+    the newest wins."""
+
+    __tablename__ = "status_pages"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    name: Mapped[str] = mapped_column(String(120), unique=True)
+    created_at: Mapped[dt.datetime] = mapped_column(TS, default=now)
+    slug: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    published: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # First made public. The public history starts here: earlier days are "no data", not green.
+    published_at: Mapped[dt.datetime | None] = mapped_column(TS, nullable=True)
+    # Milliseconds since 1970, always rising: the relay refuses an older one, and a database
+    # restored from a backup must still be able to publish.
+    revision: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    sent_revision: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    confirmed_at: Mapped[dt.datetime | None] = mapped_column(TS, nullable=True)  # the relay last took it
+    next_send_at: Mapped[dt.datetime | None] = mapped_column(TS, nullable=True)  # NULL = nothing to send
+    send_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    send_error: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    public_url: Mapped[str | None] = mapped_column(String(300), nullable=True)
+
+    components: Mapped[list["StatusComponent"]] = relationship(
+        back_populates="page", cascade="all, delete-orphan", passive_deletes=True,
+        order_by="StatusComponent.position, StatusComponent.name",
+    )
+
+
+class StatusComponent(Base):
+    """One thing on a page ("Payments"). `observed*` is written by app/status.py only: the
+    state worked out from the sources, since when, and why. ⚠️ It is not what customers are
+    told; that is published by a person, in tables of its own."""
+
+    __tablename__ = "status_components"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    page_id: Mapped[str] = mapped_column(ForeignKey("status_pages.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    group: Mapped[str] = mapped_column("group_name", String(120), default="")
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[dt.datetime] = mapped_column(TS, default=now)
+    observed: Mapped[str] = mapped_column(String(20), default="unknown")
+    observed_since: Mapped[dt.datetime | None] = mapped_column(TS, nullable=True)
+    # When it was last worked out. Old = the loop is not running, and the state is not to be believed.
+    observed_at: Mapped[dt.datetime | None] = mapped_column(TS, nullable=True)
+    # [{source_id, state, text, since, alert_id}], worst first.
+    observed_why: Mapped[list] = mapped_column(JSONType, default=list)
+
+    page: Mapped[StatusPage] = relationship(back_populates="components")
+    sources: Mapped[list["StatusSource"]] = relationship(
+        back_populates="component", cascade="all, delete-orphan", passive_deletes=True,
+        order_by="StatusSource.position",
+    )
+
+
+class StatusSource(Base):
+    """What a component's state is read from: `alerts` (label matchers over the open alerts)
+    or `watch` (a Shorthop Watch check on the push relay)."""
+
+    __tablename__ = "status_sources"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    component_id: Mapped[str] = mapped_column(
+        ForeignKey("status_components.id", ondelete="CASCADE"), index=True)
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    kind: Mapped[str] = mapped_column(String(20))
+    impact: Mapped[str] = mapped_column(String(20), default="auto")  # core/status.IMPACTS
+    matchers: Mapped[list] = mapped_column(JSONType, default=list)
+    watch_check_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    # The check as the relay last described it, and when: {name, state, paused, down_since}.
+    watch_seen: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
+    watch_seen_at: Mapped[dt.datetime | None] = mapped_column(TS, nullable=True)
+
+    component: Mapped[StatusComponent] = relationship(back_populates="sources")
+
+
+class StatusEvent(Base):
+    """Something customers are told about: public, written by a person. Its own table, not
+    columns on `incidents`: one event can cover several incidents, and often closes later.
+
+    While it is open its components are published as `impact`; a component with no open event is
+    published as operational, whatever is observed."""
+
+    __tablename__ = "status_events"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    page_id: Mapped[str] = mapped_column(ForeignKey("status_pages.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(20), default="incident")
+    title: Mapped[str] = mapped_column(String(200))
+    impact: Mapped[str] = mapped_column(String(20))   # core/status.PUBLIC_IMPACTS; the latest update's
+    state: Mapped[str] = mapped_column(String(20))    # core/status.EVENT_STATES; the latest update's
+    started_at: Mapped[dt.datetime] = mapped_column(TS, default=now)
+    ended_at: Mapped[dt.datetime | None] = mapped_column(TS, nullable=True)
+    created_by: Mapped[str] = mapped_column(String(254))  # inside only, never published
+
+    components: Mapped[list["StatusComponent"]] = relationship(
+        secondary="status_event_components", order_by="StatusComponent.position")
+    incidents: Mapped[list["Incident"]] = relationship(
+        secondary="status_event_incidents", order_by="Incident.number")
+    updates: Mapped[list["StatusUpdate"]] = relationship(
+        back_populates="event", cascade="all, delete-orphan", passive_deletes=True,
+        order_by="StatusUpdate.at")
+
+
+class StatusEventComponent(Base):
+    __tablename__ = "status_event_components"
+
+    event_id: Mapped[str] = mapped_column(
+        ForeignKey("status_events.id", ondelete="CASCADE"), primary_key=True)
+    component_id: Mapped[str] = mapped_column(
+        ForeignKey("status_components.id", ondelete="CASCADE"), primary_key=True, index=True)
+
+
+class StatusEventIncident(Base):
+    __tablename__ = "status_event_incidents"
+
+    event_id: Mapped[str] = mapped_column(
+        ForeignKey("status_events.id", ondelete="CASCADE"), primary_key=True)
+    incident_id: Mapped[str] = mapped_column(
+        ForeignKey("incidents.id", ondelete="CASCADE"), primary_key=True, index=True)
+
+
+class StatusUpdate(Base):
+    """One text posted on an event. Public, except who wrote it."""
+
+    __tablename__ = "status_updates"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    event_id: Mapped[str] = mapped_column(
+        ForeignKey("status_events.id", ondelete="CASCADE"), index=True)
+    at: Mapped[dt.datetime] = mapped_column(TS, default=now)
+    state: Mapped[str] = mapped_column(String(20))
+    # From this update on. Kept per update, so ending "down" as "degraded" does not turn the
+    # hours before it into degraded ones.
+    impact: Mapped[str] = mapped_column(String(20))
+    text: Mapped[str] = mapped_column(Text)
+    author: Mapped[str] = mapped_column(String(254))
+
+    event: Mapped[StatusEvent] = relationship(back_populates="updates")

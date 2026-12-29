@@ -6,14 +6,12 @@ import { ErrorNotice, Field } from "../components/ui";
 import { THEME_CHOICES, useTheme } from "../theme";
 import { CalendarPanel } from "./Calendar";
 import { Phones } from "./Phones";
-import { TokensPanel } from "./Tokens";
 
 const TABS = [
   { key: "profile", label: "Profile" },
   { key: "paging", label: "How I'm paged" },
   { key: "phones", label: "Phones" },
   { key: "calendar", label: "Calendar" },
-  { key: "api", label: "API & MCP" },
   { key: "appearance", label: "Appearance" },
 ] as const;
 type Tab = (typeof TABS)[number]["key"];
@@ -35,7 +33,6 @@ export function Account({ search }: { search: URLSearchParams }) {
       {tab === "paging" && <Paging />}
       {tab === "phones" && <Phones />}
       {tab === "calendar" && <CalendarPanel preselect={search.get("schedule")} />}
-      {tab === "api" && <TokensPanel />}
       {tab === "appearance" && <Appearance />}
     </div>
   );
@@ -83,7 +80,7 @@ function Profile() {
           </select>
         ) : <input value={tz} onChange={(e) => setTz(e.target.value)} placeholder="Europe/Stockholm" />}
       </Field>
-      <Field label="Phone" hint="For an SMS or voice fallback later. Not used for paging yet.">
+      <Field label="Phone" hint={me.sms_available || me.voice_available ? "With the country code. Shorthop texts you here when a page cannot reach your phone, and as your own rules say." : "With the country code. Used for texts and calls once an admin sets them up."}>
         <input type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+46 70 123 45 67" />
       </Field>
       <ErrorNotice>{error}</ErrorNotice>
@@ -128,6 +125,8 @@ function Paging() {
                 <option value="push">Push to my phones</option>
                 <option value="email">Email</option>
                 <option value="slack">Slack DM</option>
+                {(me.sms_available || r.method === "sms") && <option value="sms">Text message</option>}
+                {(me.voice_available || r.method === "voice") && <option value="voice">Phone call</option>}
               </select>
               <select aria-label="When" value={r.delay_minutes} onChange={(e) => set(i, { delay_minutes: Number(e.target.value) })}>
                 {[...new Set([...DELAYS, r.delay_minutes])].sort((a, b) => a - b).map((d) =>
@@ -146,6 +145,10 @@ function Paging() {
         {gap && <p className="notice notice--warn">No rule pages you at once for every severity — some pages reach you only after a delay, or not at all.</p>}
         {me.contact_rules.some((r) => r.method === "push") && <PhonesHint />}
         {rules.some((r) => r.method === "slack") && <p className="muted small">A Slack DM goes to the Slack account with your email ({me.email}) in the workspace the Shorthop Slack app is installed in — the message has the same buttons as in a channel. Needs an admin to set up Slack (Settings → Slack).</p>}
+        {rules.some((r) => (r.method === "sms" && !me.sms_available) || (r.method === "voice" && !me.voice_available)) &&
+          <p className="notice notice--warn">Texts or calls are not set up here, so those rules reach nobody. An admin does it in Channels → Texts and calls.</p>}
+        {rules.some((r) => r.method === "sms" || r.method === "voice") && !me.phone &&
+          <p className="notice notice--warn">Add your phone number, with its country code, on Profile first.</p>}
         <ErrorNotice>{error}</ErrorNotice>
         {msg && <p className="small ok-ink">{msg}</p>}
         <div className="detail-actions">

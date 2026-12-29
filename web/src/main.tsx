@@ -4,10 +4,10 @@ import { paging } from "./api";
 import { Link, MeProvider, NavProvider, useMe, usePath, usePoll } from "./app";
 import { Icon, type IconName } from "./components/Icon";
 import { AlertDetail } from "./pages/AlertDetail";
-import { Alerts } from "./pages/Alerts";
 import { Audit } from "./pages/Audit";
 import { Channels } from "./pages/Channels";
 import { Deliveries } from "./pages/Deliveries";
+import { Messages } from "./pages/Messages";
 import { Insight } from "./pages/Insight";
 import { Escalation } from "./pages/Escalation";
 import { IncidentDetail, Incidents } from "./pages/Incidents";
@@ -18,9 +18,11 @@ import { ScheduleDetail, ScheduleEdit, Schedules } from "./pages/Schedules";
 import { Integrations } from "./pages/Integrations";
 import { People } from "./pages/People";
 import { Settings } from "./pages/Settings";
+import { Status } from "./pages/Status";
 import { Triage } from "./pages/Triage";
 import { SilenceNew, Silences } from "./pages/Silences";
 import { Account } from "./pages/Account";
+import { Tokens } from "./pages/Tokens";
 import { ThemeProvider, useTheme, type ThemeChoice } from "./theme";
 import "./styles.css";
 
@@ -28,10 +30,11 @@ interface NavItem { to: string; label: string; icon: IconName; scope?: string; m
 
 const NAV: { group: string; items: NavItem[] }[] = [
   { group: "Respond", items: [
-    { to: "/incidents", label: "Incidents", icon: "alert", match: /^\/(incidents)?(\/|$|\?)/ },
-    { to: "/alerts", label: "Alerts", icon: "bell", match: /^\/alerts/ },
+    { to: "/incidents", label: "Incidents", icon: "alert", match: /^\/(incidents|alerts)?(\/|$)/ },
+    { to: "/status", label: "Status", icon: "layers", scope: "alerts:read", match: /^\/status/ },
     { to: "/silences", label: "Silences", icon: "bellOff", match: /^\/silences/ },
     { to: "/deliveries", label: "Delivery log", icon: "mail", match: /^\/deliveries/ },
+    { to: "/messages", label: "Messages", icon: "chat", scope: "config:write", match: /^\/messages/ },
     { to: "/insight", label: "Insight", icon: "chart", match: /^\/insight/ },
   ] },
   { group: "On call", items: [
@@ -50,6 +53,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
   ] },
   { group: "Account", items: [
     { to: "/account", label: "My account", icon: "user", match: /^\/(account|tokens)/ },
+    { to: "/api-mcp", label: "API & MCP", icon: "key", match: /^\/api-mcp/ },
     { to: "/audit", label: "Audit log", icon: "scroll", scope: "admin", match: /^\/audit/ },
   ] },
 ];
@@ -65,7 +69,6 @@ function Page({ path }: { path: string }) {
   if (m) return <AlertDetail id={decodeURIComponent(m[1])} />;
   const mi = /^\/incidents\/([^/]+)$/.exec(p);
   if (mi) return <IncidentDetail id={decodeURIComponent(mi[1])} />;
-  if (p === "/alerts") return <Alerts search={search} />;
   if (p === "/schedules") return <Schedules />;
   if (p === "/schedules/new") return <ScheduleEdit id={null} />;
   const ms = /^\/schedules\/([^/]+)(\/edit)?$/.exec(p);
@@ -76,11 +79,15 @@ function Page({ path }: { path: string }) {
   if (p === "/triage") return <Triage />;
   if (p === "/inhibitions") return <Inhibitions />;
   if (p === "/deliveries") return <Deliveries />;
+  if (p === "/messages") return <Messages search={search} />;
+  if (p === "/status") return <Status />;
   if (p === "/insight") return <Insight />;
   if (p === "/silences/new") return <SilenceNew search={search} />;
   if (p === "/silences") return <Silences search={search} />;
   if (p === "/integrations") return <Integrations />;
   if (p === "/people") return <People />;
+  // API & MCP was a tab of My account until 2026-12-29; its old link still opens it.
+  if (p === "/api-mcp" || (p === "/account" && search.get("tab") === "api")) return <Tokens />;
   if (p === "/account") return <Account search={search} />;
   // Old link (and the QR flow's "Phones & tokens"): the same content now lives in My account.
   if (p === "/tokens") return <Account search={new URLSearchParams("tab=phones")} />;

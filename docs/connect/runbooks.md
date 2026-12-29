@@ -7,9 +7,9 @@ occurrence, whichever pod it is on.
 
 ## Where it shows
 
-- **The alert page**, above the history, with **Write one** / **Edit**.
-- **The incident page**, for every alert in the incident that has one, and a list of the alerts
-  that do not have one yet.
+- **The incident**, above the history, with **Write one** / **Edit**.
+- **An incident with several alerts**: the runbook of each alert that has one, and a list of the
+  alerts that do not have one yet. There it is edited on the alert's own page, one click away.
 - **The incident's Slack message**.
 - **MCP**: `get_runbook(alert_id | signature)`, and `runbook` in `get_alert`. Tell your assistant
   to read it first: it is your team's own knowledge, ahead of history and its own guesses.
@@ -29,7 +29,7 @@ is where people paste commands and links, and showing them as written is the saf
 
 ## From an AI suggestion to a runbook
 
-An AI triage agent's note is a **suggestion · unverified**. On the alert page, under each
+An AI triage agent's note is a **suggestion · unverified**. On the incident, under each
 suggestion:
 
 - **Right** / **Wrong**: one mark per person, and you can change it. **Insight → AI triage**

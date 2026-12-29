@@ -2,13 +2,14 @@
 
 **Alerting and on-call, without the hops.** Prometheus sends its alerts straight to Shorthop,
 which does what Alertmanager and a paging service do together: routing, grouping, silences,
-on-call schedules, escalation, and paging people by phone, email, Slack and webhooks. Every
+on-call schedules, escalation, and paging people by app, text, phone call, email, Slack and webhooks. Every
 alert remembers what fixed it last time.
 
 You run it yourself; your alerts never leave your servers.
 
 - **Documentation:** https://docs.shorthop.io (also in [`docs/`](docs/index.md))
 - **Install:** [Docker Compose](docs/install/docker-compose.md) · [Kubernetes (Helm)](docs/install/kubernetes.md)
+- **What's new:** [changelog](docs/changelog.md)
 - **Website:** https://www.shorthop.io
 
 ## Quick start
@@ -25,7 +26,8 @@ Open http://localhost:8080.
 
 ## Price
 
-The software is free and open source. Email, Slack and webhook paging are free. Paging phones
+The software is free and open source. Email, Slack and webhook paging are free,
+and texts and calls go through your own provider. Paging phones
 through the Shorthop app goes through our push relay: the first 3 phones are free, then €1.99
 per phone a month.
 

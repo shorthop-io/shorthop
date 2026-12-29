@@ -2,7 +2,7 @@
 
 **Alerting and on-call, without the hops.** Prometheus sends its alerts straight to Shorthop,
 which does what Alertmanager and a paging service do together: routing, grouping, silences,
-on-call schedules, escalation, and paging people by phone, email, Slack and webhooks. Every
+on-call schedules, escalation, and paging people by app, text, phone call, email, Slack and webhooks. Every
 alert keeps its history, so the next time it fires you see what fixed it last time.
 
 You run Shorthop yourself. Your alerts never leave your servers.
@@ -13,9 +13,10 @@ You run Shorthop yourself. Your alerts never leave your servers.
   Compose setup).
 - Prometheus (or anything that can send a webhook).
 - Optional: the **Shorthop app** on your team's phones. Pages reach it through our push relay;
-  the first 3 phones are free, then €1.99 per phone a month. Email, Slack and webhooks are free
-  and need nothing from us. *(The app and the push relay open with the app's release in the App
-  Store and Google Play — coming. Until then Shorthop pages by email, Slack and webhooks.)*
+  the first 3 phones are free, then €1.99 per phone a month. Email, Slack, webhooks,
+  and texts and calls through your own provider need nothing from us. The app is on
+  [Google Play](https://play.google.com/store/apps/details?id=io.shorthop.app); the iPhone app is
+  coming soon to the App Store.
 
 ## Install
 
@@ -28,7 +29,7 @@ Then: [first steps](getting-started.md) → [connect Prometheus](connect/prometh
 ## How it fits together
 
 ```
-Prometheus ──alerts──▶ Shorthop (your servers) ──▶ email · Slack · webhooks
+Prometheus ──alerts──▶ Shorthop (your servers) ──▶ email · Slack · webhooks · texts and calls
                            │
                            └── page + its title ──▶ push relay (shorthop.io) ──▶ the Shorthop app
                                                                                      │
@@ -41,13 +42,17 @@ it; to keep alert text on your server entirely, switch it off in Settings → Pu
 
 ## More
 
+- [Incidents](incidents.md) — working on what fired, and finding what paged nobody.
 - [Configuration](configuration.md) — every setting.
 - [Running it](operations.md) — upgrades, backups, high availability, monitoring Shorthop itself.
 - [Security](security.md) — the two listeners, tokens and what to expose.
 - [Shorthop Watch](watch.md) — being paged when Shorthop itself goes quiet.
+- [Status](status.md) — the state of each part of your service, from alerts and Watch checks.
 - [Claude and MCP](mcp.md) — let an assistant read and act on your alerts.
+- [Messages](connect/messages.md) — send reports and notes that are not alerts through the same channels.
 - [Jira](connect/jira.md) — one issue per incident, commented as it changes, closed when it resolves.
 - [AI triage](connect/ai-triage.md) — an AI agent of your own summarises each new incident.
 - [Runbooks](connect/runbooks.md) — how to fix an alert, per alert, shown to people and to the agent.
+- [What's new](changelog.md) — changes per version.
 
 Licence: the server is AGPL-3.0, the app Apache-2.0.

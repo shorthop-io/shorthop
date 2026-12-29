@@ -8,7 +8,7 @@ from flask_smorest import Blueprint, abort
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from .. import promclient, selfmon
+from .. import promclient, selfmon, telephony
 from ..audit import record
 from ..auth import (
     INTEGRATION_TOKEN_PREFIX, TOKEN_PREFIX, csrf_token, hash_password, new_token, require,
@@ -16,8 +16,8 @@ from ..auth import (
 )
 from ..core import contact
 from ..db import SessionLocal
-from ..models import (ApiToken, AuditEntry, Integration, Occurrence, Route, Team, TeamMember,
-                      User, now)
+from ..models import (ApiToken, AuditEntry, Channel, Integration, Occurrence, Route, Team,
+                      TeamMember, User, now)
 from .schemas import (
     AuditSchema, IntegrationCreateSchema, IntegrationCreatedSchema, IntegrationSchema,
     ContactRulesSchema, IntegrationUpdateSchema, MeSchema, PasswordSchema, ProfileUpdateSchema,
@@ -90,6 +90,12 @@ def update_me(payload):
         phone = (payload["phone"] or "").strip() or None
         if phone and not _PHONE.match(phone):
             abort(422, message="phone: digits, spaces and an optional leading + (e.g. +46 70 123 45 67)")
+        number = telephony.e164(phone)
+        if number and (why := telephony.number_problem(number)):
+            abort(422, message=f"phone: check the number, {why}")
+        if contact.needs_number(user.contact_rules) and number is None:
+            abort(422, message="phone: your rules text or call you, which needs the number with its "
+                               "country code (e.g. +46 70 123 45 67). Remove those rules first to clear it.")
         user.phone = phone
     db.commit()
     record(g.identity.name, "me.update", detail=", ".join(sorted(payload)))
@@ -101,7 +107,7 @@ def update_me(payload):
 @blp.arguments(ContactRulesSchema)
 @blp.response(200, MeSchema)
 def set_contact_rules(payload):
-    """How YOU are paged when an escalation step reaches you: push and/or email, each after a
+    """How YOU are paged when an escalation step reaches you: push, email, Slack, text or call, each after a
     delay; a delayed page is dropped if the incident is acknowledged first."""
     rules = payload["rules"]
     user = g.identity.user
@@ -109,9 +115,13 @@ def set_contact_rules(payload):
         user.contact_rules = None
     else:
         try:
-            user.contact_rules = contact.validate(rules)
+            rules = contact.validate(rules)
         except contact.RuleError as e:
             abort(422, message=str(e))
+        if contact.needs_number(rules) and telephony.e164(user.phone) is None:
+            abort(422, message="a text or call needs your phone number with its country code "
+                               "(My account → Profile, e.g. +46 70 123 45 67)")
+        user.contact_rules = rules
     db.commit()
     record(g.identity.name, "me.contact_rules",
            detail="default" if user.contact_rules is None else f"{len(user.contact_rules)} rule(s)")
@@ -353,6 +363,7 @@ def list_integrations():
 def create_integration(payload):
     """Create an inbound door. Its token is shown ONCE — paste it into the sender."""
     payload["prometheus_url"] = _prometheus_url(payload.get("prometheus_url"), payload["kind"])
+    payload["allowed_channels"] = _allowed_channels(payload.get("allowed_channels"), payload["kind"])
     plaintext, digest, prefix = new_token(INTEGRATION_TOKEN_PREFIX)
     row = Integration(token_hash=digest, prefix=prefix, **payload)
     db.add(row)
@@ -375,6 +386,8 @@ def update_integration(payload, integration_id):
     if "prometheus_url" in payload:
         payload["prometheus_url"] = _prometheus_url(payload["prometheus_url"], row.kind)
         row.shadow_status = None  # a different Prometheus: the old comparison means nothing
+    if "allowed_channels" in payload:
+        payload["allowed_channels"] = _allowed_channels(payload["allowed_channels"], row.kind)
     for key, value in payload.items():
         setattr(row, key, value)
     _commit_or_conflict("an integration with that name already exists")
@@ -422,6 +435,30 @@ def delete_integration(integration_id):
     db.commit()
     record(g.identity.name, "integration.delete", target=name, detail="archived: has alert history")
     return {"deleted": True, "archived": True}
+
+
+# The channel kinds a message can go to. Jira is incident-shaped (one issue per incident).
+MESSAGE_CHANNEL_KINDS = ("email", "slack", "webhook")
+
+
+def _allowed_channels(ids, kind):
+    """A messages key must name at least one channel, each an email, Slack or webhook
+    channel that exists; other kinds carry none."""
+    if kind != "messages":
+        if ids:
+            abort(422, message="only a messages integration has allowed channels")
+        return None
+    ids = list(dict.fromkeys(ids or []))
+    if not ids:
+        abort(422, message="a messages integration needs at least one allowed channel")
+    for cid in ids:
+        ch = db.get(Channel, cid)
+        if ch is None:
+            abort(422, message=f"channel {cid} not found")
+        if ch.kind not in MESSAGE_CHANNEL_KINDS:
+            abort(422, message=f"channel {ch.name} is a {ch.kind} channel; messages go to "
+                               "email, Slack or webhook channels")
+    return ids
 
 
 def _prometheus_url(url, kind):

@@ -46,7 +46,7 @@ def create_app(start_background: bool = True) -> Flask:
         API_SPEC_OPTIONS={
             "components": {"securitySchemes": {"bearerAuth": {
                 "type": "http", "scheme": "bearer",
-                "description": "A personal token from My account → API & MCP (sh_…)."}}},
+                "description": "A personal token from the API & MCP page (sh_…)."}}},
             "security": [{"bearerAuth": []}],
         },
         DEBUG=cfg.DEBUG,
@@ -76,6 +76,10 @@ def create_app(start_background: bool = True) -> Flask:
     from .api.watch import blp as watch_blp
     from .api.triage import blp as triage_blp
     from .api.runbooks import blp as runbooks_blp
+    from .api.messages import blp as messages_blp
+    from .api.status import blp as status_blp
+    from .api.status_events import blp as status_events_blp
+    from .api.phone import blp as phone_blp
 
     api.register_blueprint(alerts_blp)
     api.register_blueprint(admin_blp)
@@ -88,6 +92,10 @@ def create_app(start_background: bool = True) -> Flask:
     api.register_blueprint(watch_blp)
     api.register_blueprint(triage_blp)
     api.register_blueprint(runbooks_blp)
+    api.register_blueprint(messages_blp)
+    api.register_blueprint(status_blp)
+    api.register_blueprint(status_events_blp)
+    api.register_blueprint(phone_blp)
     app.register_blueprint(calendar_public)
 
     from .ingest.routes import bp as ingest_bp

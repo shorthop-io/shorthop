@@ -163,6 +163,20 @@ SHADOW_CHECK_INTERVAL_SECONDS = _int("SHADOW_CHECK_INTERVAL_SECONDS", 60)
 DISPATCH_INTERVAL_SECONDS = _int("DISPATCH_INTERVAL_SECONDS", 5)
 DELIVERY_MAX_ATTEMPTS = _int("DELIVERY_MAX_ATTEMPTS", 5)
 DELIVERY_RETRY_BASE_SECONDS = _int("DELIVERY_RETRY_BASE_SECONDS", 30)
+# Messages: how often the messages loop sends non-alert messages (POST /api/v1/messages).
+# Its own loop and outbox, so a backlog of reports never delays a page.
+MESSAGES_INTERVAL_SECONDS = _int("MESSAGES_INTERVAL_SECONDS", 5)
+# Message deliveries sent per messages-loop tick, per replica.
+MESSAGES_PER_TICK = _int("MESSAGES_PER_TICK", 20)
+# Messages one key may send per minute; more is answered 429 with Retry-After.
+MESSAGES_PER_MINUTE = _int("MESSAGES_PER_MINUTE", 60)
+# Deliveries one key may have waiting; more is answered 429, so a runaway job cannot fill the queue.
+MESSAGES_MAX_PENDING = _int("MESSAGES_MAX_PENDING", 500)
+# Messages are not history: deleted with their deliveries after this many days.
+MESSAGE_RETENTION_DAYS = _int("MESSAGE_RETENTION_DAYS", 30)
+# Attachment bytes (decoded) one message may carry, all attachments together. 5 MB: SES refuses
+# raw mail over 10 MB, and base64 grows the bytes by a third.
+MESSAGE_MAX_BYTES = _int("MESSAGE_MAX_BYTES", 5242880)
 # A step whose alerts are all silenced or inhibited is held, not skipped, and re-checked
 # this often — so when the silence ends, paging resumes where it was.
 SUPPRESSED_RECHECK_SECONDS = _int("SUPPRESSED_RECHECK_SECONDS", 60)
@@ -184,7 +198,7 @@ WEBHOOK_PRIVATE_HOSTS = [h.lower() for h in _list("WEBHOOK_PRIVATE_HOSTS")]
 # Optional: Expo's "enhanced push security" access token. Unset works with Expo's defaults.
 EXPO_ACCESS_TOKEN = os.getenv("EXPO_ACCESS_TOKEN", "")
 
-# Push relay (app/relay.py). Both set = phones register with the relay and pages go through it
+# Push relay. Both set = phones register with the relay and pages go through it
 # (how a self-hosted install reaches the published app). Unset = straight to Expo with this
 # install's own credentials. Overridable on the admin Settings page.
 RELAY_URL = os.getenv("RELAY_URL", "")
@@ -195,6 +209,34 @@ RELAY_KEY = os.getenv("RELAY_KEY", "")
 RELAY_SEND_CONTENT = os.getenv("RELAY_SEND_CONTENT", "true").lower() == "true"
 # How often the leader tells the relay which phones checked in, and reads back its warnings.
 RELAY_SYNC_INTERVAL_SECONDS = int(os.getenv("RELAY_SYNC_INTERVAL_SECONDS", "3600"))
+
+# --- SMS and phone calls (app/telephony.py) ------------------------------------------------
+# Your own account at a provider: 46elks or twilio. Used only until a provider is added on the
+# Channels page, where there can be several, of more kinds, with a backup order. Shorthop talks to
+# them directly; nothing goes through the push relay. Unset = no texts or calls.
+PHONE_PROVIDER = os.getenv("PHONE_PROVIDER", "").strip().lower()
+# 46elks: the API username. Twilio: an API key SID (SK…), or the account SID (AC…).
+PHONE_USER = os.getenv("PHONE_USER", "")
+# 46elks: the API password. Twilio: the API key's secret, or the account's auth token.
+PHONE_SECRET = os.getenv("PHONE_SECRET", "")
+# Twilio only: the account SID (AC…), when PHONE_USER is an API key.
+PHONE_ACCOUNT = os.getenv("PHONE_ACCOUNT", "")
+# Who a text is from: a number of yours (+46…), or a name of at most 11 letters and digits where
+# the country allows it.
+PHONE_SMS_FROM = os.getenv("PHONE_SMS_FROM", "")
+# The number that calls (+46…), one your provider lets you call from. Empty = no calls.
+PHONE_VOICE_FROM = os.getenv("PHONE_VOICE_FROM", "")
+# 46elks only, which cannot read text aloud: a sound file (https, MP3 / WAV / OGG) to play when
+# somebody answers. Empty = tones.
+PHONE_SOUND_URL = os.getenv("PHONE_SOUND_URL", "")
+# Whether a text or call says WHAT fired. Off = only that an incident needs attention.
+PHONE_SEND_CONTENT = os.getenv("PHONE_SEND_CONTENT", "true").lower() == "true"
+# Texts one person can get in an hour; past that the page fails with that reason, and email is
+# used. A flood of incidents is otherwise a flood of texts, each paid for.
+PHONE_MAX_SMS_PER_HOUR = _int("PHONE_MAX_SMS_PER_HOUR", 30)
+# The least time between two calls to one person. A call due sooner waits, and is dropped if
+# the incident is acknowledged meanwhile.
+PHONE_CALL_GAP_SECONDS = _int("PHONE_CALL_GAP_SECONDS", 120)
 
 # --- Slack app (app/slack.py) ------------------------------------------------------------
 # Socket Mode: Shorthop opens an OUTBOUND WebSocket to Slack, so buttons in Slack work with no
@@ -208,7 +250,7 @@ SLACK_RECONCILE_SECONDS = _int("SLACK_RECONCILE_SECONDS", 30)
 # The slash command the app manifest declares.
 SLACK_COMMAND = os.getenv("SLACK_COMMAND", "/shorthop")
 
-# Incident levels (core/levels.py) as JSON; unset = P1–P4 → critical/high/warning/info.
+# Incident levels as JSON; unset = P1–P4 → critical/high/warning/info.
 INCIDENT_LEVELS = os.getenv("INCIDENT_LEVELS", "")
 
 METRICS_TOKEN = os.getenv("METRICS_TOKEN", "")
@@ -217,7 +259,7 @@ METRICS_TOKEN = os.getenv("METRICS_TOKEN", "")
 # How often the triage loop works queued jobs. Its OWN loop, apart from dispatch: an agent that
 # hangs for the webhook timeout costs a late note, never a late page.
 TRIAGE_INTERVAL_SECONDS = _int("TRIAGE_INTERVAL_SECONDS", 5)
-# The built-in engine (P4): Shorthop runs the agent itself. The kill switch for every profile
+# The built-in engine: Shorthop runs the agent itself. The kill switch for every profile
 # in mode "builtin" at once; overridable on the AI triage page by an admin.
 TRIAGE_BUILTIN_ENABLED = os.getenv("TRIAGE_BUILTIN_ENABLED", "true").lower() == "true"
 # One request to the model may take at most this long (seconds).

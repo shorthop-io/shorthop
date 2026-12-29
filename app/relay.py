@@ -183,6 +183,7 @@ class PushResult:
     outcome: str                # ok / rejected / unregistered / error / signed_out
     error: str | None = None
     reason: str | None = None   # for signed_out: why the relay signed the phone out
+    delivery_id: int | None = None  # ask outcomes() with it; None = nothing more to learn
 
 
 def send_content() -> bool:
@@ -205,12 +206,86 @@ def push(relay_device_id: str, incident_id: str, event: str,
     resp = _call("POST", "/v1/push", body)
     if resp.status_code == 200:
         body = resp.json() or {}
-        return PushResult(body.get("outcome") or "error", body.get("error"))
+        did = body.get("delivery_id")      # absent from an older relay
+        return PushResult(body.get("outcome") or "error", body.get("error"),
+                          delivery_id=did if type(did) is int and 0 < did < 2 ** 63 else None)
     if resp.status_code == 410:
         return PushResult("signed_out", reason=_errors(resp).get("reason"))
     if resp.status_code == 404:
         return PushResult("signed_out", reason="unknown to the relay")
     raise RelayError(_auth_problem(resp) or _message(resp))
+
+
+OUTCOMES = ("pending", "ok", "error", "missing", "expired")
+
+
+@dataclass
+class Outcome:
+    status: str                 # OUTCOMES: what Google / Apple said
+    error: str | None = None
+    received_at: dt.datetime | None = None      # the phone said it arrived (an older relay never)
+
+
+def outcomes(delivery_ids: list[int]) -> dict[int, Outcome]:
+    """What became of earlier pushes, by delivery id. An id the relay does not know as ours is
+    absent. Raises RelayError when it cannot say."""
+    resp = _call("POST", "/v1/deliveries/outcomes", {"ids": delivery_ids})
+    if resp.status_code != 200:
+        raise RelayError(_auth_problem(resp) or _message(resp))
+    try:
+        rows = (resp.json() or {}).get("deliveries")
+    except (ValueError, AttributeError):
+        rows = None
+    if not isinstance(rows, list):
+        raise RelayError("the push relay answered without outcomes")
+    return {r["id"]: Outcome(r["status"], str(r["error"])[:64] if r.get("error") else None,
+                             _when(r.get("received_at")))
+            for r in rows if isinstance(r, dict) and r.get("status") in OUTCOMES and "id" in r}
+
+
+# --- status pages (M7) ----------------------------------------------------------------------
+# The only text that reaches the relay to be KEPT: what a person chose to publish.
+
+class StatusPageRefused(RelayError):
+    """The relay answered, and said no: trying again soon changes nothing."""
+
+
+def status_pages_url() -> str | None:
+    """Where the relay serves public pages, to show an address before it exists. None = it does not
+    (or it is too old to say)."""
+    resp = _call("GET", "/v1/status-pages")
+    if resp.status_code == 404:
+        return None
+    if resp.status_code != 200:
+        _raise_status(resp)
+    return _public_url(resp)
+
+
+def _public_url(resp: requests.Response) -> str | None:
+    url = str((resp.json() or {}).get("url") or "")
+    return url if url.startswith("https://") and len(url) <= 300 else None
+
+
+def put_status_page(ref: str, snapshot: dict) -> str | None:
+    """Publish (or confirm) one page. Returns its public address."""
+    resp = _call("PUT", f"/v1/status-pages/{ref}", snapshot)
+    if resp.status_code == 200:
+        return _public_url(resp)
+    _raise_status(resp)
+
+
+def delete_status_page(ref: str) -> None:
+    resp = _call("DELETE", f"/v1/status-pages/{ref}")
+    if resp.status_code not in (204, 404):
+        _raise_status(resp)
+
+
+def _raise_status(resp: requests.Response) -> None:
+    message = _auth_problem(resp) or _message(resp)
+    if resp.status_code == 404:
+        message = "this push relay does not host status pages yet"
+    raise (StatusPageRefused if 400 <= resp.status_code < 500 and resp.status_code != 429
+           else RelayError)(message)
 
 
 # --- phones ------------------------------------------------------------------------------
@@ -247,15 +322,17 @@ def sign_out_device(dev) -> None:
     forget(dev)
 
 
-def mark_signed_out_unused(dev, reason: str | None) -> None:
-    """The relay signed this phone out (60 days unused, or the app was removed)."""
+def mark_signed_out(dev, reason: str | None) -> None:
+    """The relay signed this phone out: "unregistered" (the app was removed), "stale" (60 days
+    unused), or somebody did it there ("customer" on the account page, "admin")."""
     forget(dev)
     if reason == "unregistered":
         dev.push_token = None     # the app is gone; nothing to sign in again
         return
     dev.relay_status = "signed_out"
-    dev.relay_message = ("signed out of the push relay after going unused — open the Shorthop "
-                         "app on this phone to sign it in again")
+    why = "after going unused" if reason == "stale" else "on its account page"
+    dev.relay_message = (f"signed out of the push relay {why} — open the Shorthop app on this "
+                         "phone to sign it in again")
 
 
 def resync_all(db) -> dict:
@@ -279,6 +356,13 @@ def resync_all(db) -> dict:
 # the phone; this server knows the PEOPLE, so it reports check-ins and does the emailing.
 
 CHECKIN_WINDOW = dt.timedelta(days=7)
+
+
+def _when(ts) -> dt.datetime | None:
+    try:
+        return _parse(ts)
+    except (ValueError, AttributeError):
+        return None
 
 
 def _parse(ts: str | None) -> dt.datetime | None:
@@ -308,18 +392,23 @@ def report_seen(db) -> int:
     return int((resp.json() or {}).get("updated") or 0)
 
 
-def list_signed_in() -> dict[str, dict]:
+def list_phones() -> tuple[dict[str, dict], dict[str, str | None]]:
+    """({id: phone} signed in, {id: reason} signed out lately). An older relay does not say who
+    left, or why."""
     resp = _call("GET", "/v1/devices")
     if resp.status_code != 200:
         raise RelayError(_auth_problem(resp) or _message(resp))
-    return {d["id"]: d for d in (resp.json() or {}).get("devices") or []}
+    body = resp.json() or {}
+    return ({d["id"]: d for d in body.get("devices") or []},
+            {d["id"]: d.get("reason") for d in body.get("signed_out") or []})
 
 
 def housekeeping(db, notify) -> dict:
     """Report check-ins, then reconcile with the relay's view of our phones.
 
     `notify(dev, kind, when)` emails the phone's owner and the admins; kind is "warning"
-    (will be signed out at `when`) or "signed_out". Each happens once per event.
+    (will be signed out at `when`), "signed_out" (unused), "app_removed" or "signed_out_there"
+    (by somebody, at the relay). Each happens once per event.
     Never raises: an unreachable relay is logged and tried again next time."""
     from .models import Device, now
 
@@ -328,7 +417,7 @@ def housekeeping(db, notify) -> dict:
         return out
     try:
         out["reported"] = report_seen(db)
-        remote = list_signed_in()
+        remote, left = list_phones()
     except RelayError as e:
         logger.warning("push relay housekeeping skipped: %s", e)
         return out
@@ -336,10 +425,12 @@ def housekeeping(db, notify) -> dict:
                                        Device.relay_status == "registered").all():
         r = remote.get(dev.relay_device_id or "")
         if r is None:
-            # Signed out at the relay. Its own sign-outs are stale ones (an uninstalled app
-            # surfaces at page time instead), and they are said once.
-            mark_signed_out_unused(dev, "stale")
-            notify(dev, "signed_out", None)
+            # Signed out at the relay, and said once. With no reason (an older relay) it is
+            # taken for unused, the only sign-out such a relay did between pages.
+            reason = left.get(dev.relay_device_id) or "stale"
+            mark_signed_out(dev, reason)
+            notify(dev, {"stale": "signed_out", "unregistered": "app_removed"}
+                   .get(reason, "signed_out_there"), None)
             out["signed_out"] += 1
         elif r.get("stale_warned_at"):
             dev.relay_signs_out_at = _parse(r.get("signs_out_at"))

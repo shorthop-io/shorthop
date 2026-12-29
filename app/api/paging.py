@@ -5,20 +5,23 @@ import secrets as _secrets
 from flask import g
 from flask_smorest import Blueprint, abort
 from marshmallow import EXCLUDE, Schema, fields, validate
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import selectinload
 
 from .. import alerts as alert_ops
-from .. import delivery, incidents
+from .. import delivery, incidents, telephony
 from ..alerts import RESOLUTION_CATEGORIES
 from ..audit import record
 from ..auth import require
-from ..core import enrich, matchers
+from ..core import contact, enrich, matchers
 from ..db import SessionLocal
 from ..models import (
-    Channel, EscalationPolicy, Incident, Inhibition, Integration, JiraIssue, LabelRule, Notification, Route,
+    Channel, EscalationPolicy, Incident, Inhibition, Integration, JiraIssue, LabelRule, Notification,
+    Occurrence, Route,
     Schedule, Team, TeamMember, TriageJob, TriageProfile, User,
 )
+from .alerts import label_filters
 from .schemas import OccurrenceSchema, RunbookSchema, SilenceStateSchema
 
 blp = Blueprint("paging", __name__, url_prefix="/api/v1",
@@ -327,7 +330,10 @@ class PolicySchema(Schema):
     team_id = fields.Str(allow_none=True)
     steps = fields.List(fields.Dict())
     repeat = fields.Int()
+    is_default = fields.Bool()
     created_at = fields.DateTime()
+    # People a step's `reach` cannot reach that way, so their own rules are used: [{step, who}].
+    reach_gaps = fields.Function(lambda p: _reach_gaps(p))
 
 
 class PolicyInSchema(_In):
@@ -335,6 +341,30 @@ class PolicyInSchema(_In):
     team_id = fields.Str(load_default=None, allow_none=True)
     steps = fields.List(fields.Dict(), required=True)
     repeat = fields.Int(load_default=0, validate=validate.Range(min=0, max=5))
+    # The policy that pages the team when nobody chose one. Left out = unchanged.
+    is_default = fields.Bool()
+
+
+def _reach_gaps(p: EscalationPolicy) -> list[dict]:
+    out = []
+    for i, step in enumerate(p.steps or []):
+        method = step.get("reach")
+        if not method:
+            continue
+        ids: list[str] = []
+        for t in step.get("targets") or []:
+            if t["type"] == "user":
+                ids.append(t["id"])
+            elif t["type"] == "team":
+                ids += db.scalars(select(TeamMember.user_id).where(TeamMember.team_id == t["id"])).all()
+            elif t["type"] == "schedule" and (s := db.get(Schedule, t["id"])) is not None:
+                # Everybody in the rota, not only who is on call this minute.
+                ids += [u for layer in s.layers or [] for u in layer.get("users") or []]
+        people = [u for uid in dict.fromkeys(ids) if (u := db.get(User, uid)) is not None and not u.disabled]
+        who = [u.name or u.email for u in people if not incidents.reachable_by(db, u, method)]
+        if who:
+            out.append({"step": i, "who": who})
+    return out
 
 
 _TARGET_MODELS = {"user": (User, "user"), "team": (Team, "team"), "channel": (Channel, "channel"),
@@ -367,8 +397,30 @@ def _clean_steps(raw) -> list:
             model, what = _TARGET_MODELS[typ]
             _check_ref(model, tid, what)
             clean.append({"type": typ, "id": tid})
-        out.append({"delay_minutes": delay if i > 1 else 0, "targets": clean})
+        reach = step.get("reach") or None
+        if reach is not None and reach not in contact.REACH:
+            abort(422, message=f"step #{i}: reach must be one of {', '.join(contact.REACH)}, or left out")
+        out.append({"delay_minutes": delay if i > 1 else 0, "targets": clean, **({"reach": reach} if reach else {})})
     return out
+
+
+def _take_default(payload: dict, row: EscalationPolicy | None = None) -> None:
+    """Settle `is_default` in the payload, and take it from the team's current default: the
+    index allows one per team, so the old one has to let go first."""
+    team_id = payload.get("team_id")
+    asked = payload.get("is_default")
+    if asked and not team_id:
+        abort(422, message="choose the team this policy is the default for")
+    if asked is None:
+        # Never carried along to another team, which may have a default of its own.
+        payload["is_default"] = bool(row is not None and row.is_default and team_id
+                                     and row.team_id == team_id)
+    elif asked:
+        others = update(EscalationPolicy).where(EscalationPolicy.team_id == team_id,
+                                                EscalationPolicy.is_default.is_(True))
+        if row is not None:
+            others = others.where(EscalationPolicy.id != row.id)
+        db.execute(others.values(is_default=False))
 
 
 @blp.route("/escalation-policies")
@@ -385,6 +437,7 @@ def list_policies():
 def create_policy(payload):
     payload["steps"] = _clean_steps(payload["steps"])
     _check_ref(Team, payload.get("team_id"), "team")
+    _take_default(payload)
     row = EscalationPolicy(**payload)
     db.add(row)
     _commit_or_conflict("a policy with that name already exists")
@@ -400,6 +453,7 @@ def update_policy(payload, policy_id):
     row = _get(EscalationPolicy, policy_id, "escalation policy")
     payload["steps"] = _clean_steps(payload["steps"])
     _check_ref(Team, payload.get("team_id"), "team")
+    _take_default(payload, row)
     for k, v in payload.items():
         setattr(row, k, v)
     _commit_or_conflict("a policy with that name already exists")
@@ -448,6 +502,8 @@ class ChannelSchema(Schema):
             c["api_token"] = MASK   # a Jira token is write-only, like header values
         if "url" in c and not g.identity.can("config:write"):
             c["url"] = delivery.redact_url(c["url"])
+        if c.get("number") and not g.identity.can("config:write"):
+            c["number"] = c["number"][:3] + "…" + c["number"][-2:]
         return c
 
 
@@ -457,13 +513,29 @@ class ChannelCreatedSchema(ChannelSchema):
 
 class ChannelInSchema(_In):
     name = fields.Str(required=True, validate=validate.Length(min=1, max=200))
-    kind = fields.Str(required=True, validate=validate.OneOf(["email", "webhook", "slack", "jira"]))
+    kind = fields.Str(required=True, validate=validate.OneOf(["email", "webhook", "slack", "jira", "phone"]))
     team_id = fields.Str(load_default=None, allow_none=True)
     config = fields.Dict(required=True)
     enabled = fields.Bool(load_default=True)
 
 
+def _phone_needs_admin(kind: str) -> None:
+    """A phone channel makes Shorthop call or text any number, which costs money."""
+    if kind == "phone" and not g.identity.can("admin"):
+        abort(403, message="only an admin can set up or try a phone number channel")
+
+
 def _clean_config(kind: str, config: dict, old: dict | None = None) -> dict:
+    if kind == "phone":
+        number = telephony.e164(str(config.get("number") or ""))
+        if number is None:
+            abort(422, message="config.number: a number with its country code, e.g. +46 70 123 45 67")
+        if why := telephony.number_problem(number):
+            abort(422, message=f"config.number: check the number, {why}")
+        method = config.get("method") or "voice"
+        if method not in contact.NEED_A_NUMBER:
+            abort(422, message="config.method: voice or sms")
+        return {"number": number, "method": method}
     if kind == "jira":
         from .. import jira
         try:
@@ -564,6 +636,7 @@ def list_channels():
 def create_channel(payload):
     """A webhook channel gets a signing secret, shown ONCE: the receiver verifies
     X-Shorthop-Signature = sha256=HMAC(secret, "<X-Shorthop-Timestamp>.<body>")."""
+    _phone_needs_admin(payload["kind"])
     payload["config"] = _clean_config(payload["kind"], payload["config"])
     _check_ref(Team, payload.get("team_id"), "team")
     row = Channel(**payload)
@@ -583,6 +656,7 @@ def update_channel(payload, channel_id):
     row = _get(Channel, channel_id, "channel")
     if payload["kind"] != row.kind:
         abort(422, message="a channel's kind cannot change — create a new one")
+    _phone_needs_admin(row.kind)
     payload["config"] = _clean_config(row.kind, payload["config"], row.config)
     _check_ref(Team, payload.get("team_id"), "team")
     for k, v in payload.items():
@@ -606,6 +680,11 @@ def delete_channel(channel_id):
     in_triage = profiles_using_channel(db, row.id)
     if in_triage:
         abort(409, message=f"used by triage profile(s): {', '.join(in_triage)}")
+    keys = [i.name for i in db.scalars(select(Integration).where(
+        Integration.kind == "messages", Integration.archived_at.is_(None))).all()
+        if row.id in (i.allowed_channels or [])]
+    if keys:
+        abort(409, message=f"used by messages key(s): {', '.join(keys)}")
     db.delete(row)
     db.commit()
     record(g.identity.name, "channel.delete", target=row.name)
@@ -630,7 +709,16 @@ def test_channel(channel_id):
     """Send a test message now and report what happened — the answer to "will this reach
     anybody?" before an incident asks it."""
     row = _get(Channel, channel_id, "channel")
+    _phone_needs_admin(row.kind)
     try:
+        if row.kind == "phone":
+            try:
+                via = telephony.send(row.config.get("method") or "voice", row.config.get("number"),
+                                     "Test from Shorthop", f"This is a test for {row.name}.")
+            except telephony.PhoneError as e:
+                raise delivery.DeliveryError(str(e)) from None
+            record(g.identity.name, "channel.test", target=row.name)
+            return {"ok": True, "error": None, "detail": f"taken by {via}"}
         if row.kind == "slack":
             from .. import slack
             try:
@@ -747,6 +835,13 @@ class NotificationSchema(Schema):
     error = fields.Str(allow_none=True)
     created_at = fields.DateTime()
     sent_at = fields.DateTime(allow_none=True)
+    # A push: what Google / Apple said after it was sent (pending / ok / error / unknown).
+    receipt_status = fields.Str(allow_none=True)
+    # The app said the page arrived / we stopped waiting for it to say so.
+    received_at = fields.DateTime(allow_none=True)
+    unconfirmed_at = fields.DateTime(allow_none=True)
+    # A text or call: the provider that took it, and which ones failed first.
+    via = fields.Str(allow_none=True)
 
 
 class IncidentSchema(Schema):
@@ -779,12 +874,27 @@ class IncidentSchema(Schema):
     silence = fields.Nested(SilenceStateSchema, allow_none=True, dump_default=None)
     open_alerts = fields.Method("_open")
     alert_count = fields.Method("_count")
+    # What the list row says without opening it: the text of one alert (an open one first) and
+    # the labels ALL its alerts share, so a row never claims a pod only one of them is on.
+    summary = fields.Method("_summary")
+    common_labels = fields.Method("_common")
 
     def _open(self, obj):
         return sum(1 for o in obj.alerts if o.resolved_at is None)
 
     def _count(self, obj):
         return len(obj.alerts)
+
+    def _summary(self, obj):
+        for o in sorted(obj.alerts, key=lambda o: o.resolved_at is not None):
+            text = (o.annotations or {}).get("summary") or (o.annotations or {}).get("description")
+            if text:
+                return str(text)[:500]
+        return ""
+
+    def _common(self, obj):
+        first, *rest = [o.labels or {} for o in obj.alerts] or [{}]
+        return {k: v for k, v in first.items() if all(r.get(k) == v for r in rest)}
 
 
 class JiraIssueSchema(Schema):
@@ -842,6 +952,10 @@ class IncidentListArgs(_In):
     # Ownership moves on reassign, so "mine" is what makes a handed-off incident leave the
     # list of the team that handed it off.
     team = fields.Str(load_default="all", validate=validate.Length(min=1, max=64))
+    # Part of the title or of an alert's name, or the incident number ("#123" or "123").
+    q = fields.Str(load_default="", validate=validate.Length(max=200))
+    # label=key=value, repeatable: incidents where ONE alert carries all of them.
+    label = fields.List(fields.Str(), load_default=list)
     limit = fields.Int(load_default=100, validate=validate.Range(min=1, max=500))
 
 
@@ -917,8 +1031,21 @@ def list_incidents(args):
         stmt = stmt.where(or_(Incident.team_id.in_(mine), Incident.team_id.is_(None)))
     elif team != "all":
         stmt = stmt.where(Incident.team_id == team)
+    q = args["q"].strip()
+    if q:
+        hits = [Incident.title.icontains(q, autoescape=True),
+                Incident.alerts.any(Occurrence.alertname.icontains(q, autoescape=True))]
+        number = q.removeprefix("#")
+        if number.isascii() and number.isdigit() and len(number) < 10:
+            hits.append(Incident.number == int(number))
+        stmt = stmt.where(or_(*hits))
+    wanted = label_filters(args["label"])
+    if wanted:
+        stmt = stmt.where(Incident.alerts.any(and_(
+            *(Occurrence.labels[k].as_string() == v for k, v in wanted.items()))))
     order = Incident.resolved_at.desc() if st == "resolved" else Incident.opened_at.desc()
-    rows = db.scalars(stmt.order_by(order).limit(args["limit"])).all()
+    rows = db.scalars(stmt.options(selectinload(Incident.alerts))
+                      .order_by(order).limit(args["limit"])).all()
     tids = {i.team_id for i in rows if i.team_id}
     names = dict(db.execute(select(Team.id, Team.name).where(Team.id.in_(tids))).all()) if tids else {}
     silences = alert_ops.active_silences()

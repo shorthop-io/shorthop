@@ -2,7 +2,7 @@
 
 ## Upgrading
 
-New releases are images tagged with their version (`0.1.0`), plus `0.1` and `0` that follow the
+New releases are images tagged with their version (`0.3.0`), plus `0.3` and `0` that follow the
 latest of each line. The database is migrated when the first new pod starts, under a lock, so a
 rolling upgrade is safe. Read the release notes before a minor version, and back up first.
 

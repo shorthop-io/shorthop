@@ -90,12 +90,14 @@ export interface User {
   teams: TeamRef[];
 }
 
-export interface ContactRule { method: "push" | "email" | "slack"; delay_minutes: number; severities: string[] | null }
+export interface ContactRule { method: "push" | "email" | "slack" | "sms" | "voice"; delay_minutes: number; severities: string[] | null }
 export interface Me extends User {
   scopes: string[]; csrf_token: string; via: string;
   timezone: string | null; phone: string | null;
   /** The rules in force — the default ones when contact_rules_default. */
   contact_rules: ContactRule[]; contact_rules_default: boolean;
+  /** An admin has set up texting / calling (absent on an older server). */
+  sms_available?: boolean; voice_available?: boolean;
   /** Some severity would reach this person only after a delay (or not at once). */
   contact_gap: boolean;
   /** The longest a silence may last on this server (MAX_SILENCE_DAYS). */
@@ -121,7 +123,7 @@ export interface ShadowStatus {
 
 export interface Integration {
   archived_at?: string | null;
-  id: string; name: string; kind: "prometheus" | "alertmanager" | "webhook" | "internal";
+  id: string; name: string; kind: "prometheus" | "alertmanager" | "webhook" | "messages" | "internal";
   prometheus_url: string | null; shadow_status: ShadowStatus | null;
   team_id: string | null; prefix: string; extra_labels: Record<string, string>;
   signature_ignore: string[] | null; enabled: boolean; created_at: string;
@@ -130,6 +132,8 @@ export interface Integration {
   // Shorthop Watch: the check this integration's Watchdog is forwarded to (the ping URL itself
   // is a credential and never comes back).
   watch_check_id?: string | null; watch_forwarded_at?: string | null;
+  /** kind=messages: the channel ids this key may send to. */
+  allowed_channels?: string[] | null;
 }
 
 /** A Shorthop Watch check — a dead man's switch run by the push relay, outside this install. */
@@ -168,7 +172,7 @@ export const RESOLUTION_CATEGORIES: { value: string; label: string }[] = [
 ];
 
 export const SCOPES = [
-  "alerts:read", "alerts:write", "oncall:read", "oncall:write", "config:write", "admin",
+  "alerts:read", "alerts:write", "oncall:read", "oncall:write", "status:publish", "config:write", "admin",
 ] as const;
 
 export class ApiError extends Error {
@@ -253,7 +257,8 @@ export const api = {
     request<Me>("PUT", "/api/v1/me", body),
   setContactRules: (rules: ContactRule[] | null) => request<Me>("PUT", "/api/v1/me/contact-rules", { rules }),
 
-  listAlerts: (p: { status?: string; q?: string; label?: string[]; limit?: number }) =>
+  /** routed "false": only alerts that matched no route, so nobody was paged. */
+  listAlerts: (p: { status?: string; q?: string; label?: string[]; limit?: number; routed?: "true" | "false" }) =>
     request<Alert[]>("GET", `/api/v1/alerts${q(p)}`),
   getAlert: (id: string) => request<AlertDetail>("GET", `/api/v1/alerts/${encodeURIComponent(id)}`),
   ack: (id: string) => request<AlertDetail>("POST", `/api/v1/alerts/${encodeURIComponent(id)}/ack`),
@@ -277,9 +282,9 @@ export const api = {
     request<Silence>("DELETE", `/api/v1/silences/${encodeURIComponent(id)}`),
 
   listIntegrations: () => request<Integration[]>("GET", "/api/v1/integrations"),
-  createIntegration: (body: { name: string; kind: string; extra_labels: Record<string, string> }) =>
+  createIntegration: (body: { name: string; kind: string; extra_labels: Record<string, string>; allowed_channels?: string[] }) =>
     request<Integration>("POST", "/api/v1/integrations", body),
-  updateIntegration: (id: string, body: Partial<Pick<Integration, "name" | "enabled" | "extra_labels" | "prometheus_url">>) =>
+  updateIntegration: (id: string, body: Partial<Pick<Integration, "name" | "enabled" | "extra_labels" | "prometheus_url" | "allowed_channels">>) =>
     request<Integration>("PATCH", `/api/v1/integrations/${encodeURIComponent(id)}`, body),
   checkIntegration: (id: string) =>
     request<Integration>("POST", `/api/v1/integrations/${encodeURIComponent(id)}/check`),
@@ -351,12 +356,16 @@ export interface LabelRuleTest {
 }
 
 export interface Target { type: "user" | "team" | "channel" | "schedule"; id: string }
-export interface Step { delay_minutes: number; targets: Target[] }
-export interface Policy { id: string; name: string; team_id: string | null; steps: Step[]; repeat: number; created_at: string }
-export type PolicyIn = Omit<Policy, "id" | "created_at">;
+/** `reach`: page this step's people this way, instead of by their own contact rules. */
+export type Reach = "push" | "sms" | "voice";
+export interface Step { delay_minutes: number; targets: Target[]; reach?: Reach }
+export interface Policy { id: string; name: string; team_id: string | null; steps: Step[]; repeat: number; is_default: boolean; created_at: string;
+  /** People a step's `reach` cannot reach that way: their own rules are used. */
+  reach_gaps: { step: number; who: string[] }[] }
+export type PolicyIn = Omit<Policy, "id" | "created_at" | "reach_gaps">;
 
 export interface Channel {
-  id: string; name: string; kind: "email" | "webhook" | "slack" | "jira"; team_id: string | null;
+  id: string; name: string; kind: "email" | "webhook" | "slack" | "jira" | "phone"; team_id: string | null;
   config: ChannelConfig; has_secret: boolean; enabled: boolean; created_at: string;
   secret?: string | null;
 }
@@ -367,7 +376,7 @@ export interface ChannelConfig {
   channel_id?: string;
   channel_name?: string;
   url?: string;
-  method?: "POST" | "PUT" | "PATCH";
+  method?: "POST" | "PUT" | "PATCH" | "voice" | "sms";
   /** Values come back masked ("••••••"); send the mask back to keep a stored value. */
   headers?: Record<string, string>;
   body_template?: string;
@@ -381,6 +390,9 @@ export interface ChannelConfig {
   issue_type?: string;
   labels?: string[];
   done_transition?: string;
+  /** Phone: a number that is nobody's own, called or texted. */
+  number?: string;
+  /* `method` above is the webhook's; a phone channel's is "voice" or "sms". */
 }
 export type ChannelIn = Pick<Channel, "name" | "kind" | "team_id" | "config" | "enabled">;
 
@@ -394,6 +406,12 @@ export interface Notification {
   id: string; incident_id: string; event: string; step: number | null; kind: string;
   target: string; destination: string; status: "pending" | "sent" | "failed" | "suppressed";
   attempts: number; error: string | null; created_at: string; sent_at: string | null;
+  /** A push: what Google / Apple said after it was sent. */
+  receipt_status?: "pending" | "ok" | "error" | "unknown" | null;
+  received_at?: string | null;
+  unconfirmed_at?: string | null;
+  /** A text or call: the provider that took it, and which ones failed first. */
+  via?: string | null;
 }
 
 export interface Incident {
@@ -403,6 +421,8 @@ export interface Incident {
   group_labels: Record<string, string>; opened_at: string; acked_at: string | null;
   acked_by: string | null; resolved_at: string | null; resolved_by: string | null;
   next_step: number; next_step_at: string | null; open_alerts: number; alert_count: number;
+  /** One alert's own text (an open one first), and the labels ALL its alerts share. */
+  summary: string; common_labels: Record<string, string>;
   reassigned_at: string | null; reassigned_by: string | null; reassign_note: string | null;
   team_name: string | null;
   /** P1 … — derived from the alerts until a person sets it (level_manual). */
@@ -500,10 +520,32 @@ export const triage = {
 };
 export interface ReassignIn { team_id: string; escalation_policy_id?: string | null; note?: string; page?: boolean }
 
+/** Messages (M6): what other services sent through Shorthop with a messages key. */
+export interface MessageDelivery {
+  id: string; channel: string; kind: "email" | "slack" | "webhook"; destination: string | null;
+  status: "pending" | "sent" | "failed"; attempts: number; error: string | null;
+  created_at: string; sent_at: string | null; next_attempt_at: string;
+}
+export interface Message {
+  id: string; integration_id: string | null; sender: string; subject: string | null;
+  text: string; html: string | null; idempotency_key: string | null; created_at: string;
+  status: "pending" | "sent" | "failed"; deliveries: MessageDelivery[];
+  /** `stored` false = the bytes were cleared once every delivery was sent. */
+  attachments: { name: string; content_type: string; size: number; stored?: boolean }[];
+}
+
+export const messagesApi = {
+  list: (params: { status?: string; integration_id?: string; channel?: string } = {}) =>
+    request<Message[]>("GET", `/api/v1/messages${q(params)}`),
+  get: (id: string) => request<Message>("GET", `/api/v1/messages/${encodeURIComponent(id)}`),
+  retry: (id: string, deliveryId: string) =>
+    request<Message>("POST", `/api/v1/messages/${encodeURIComponent(id)}/deliveries/${encodeURIComponent(deliveryId)}/retry`),
+};
+
 export const paging = {
   /** team: "all", "mine" (the caller's teams + unowned), or a team id. */
-  listIncidents: (status = "open", team = "all") =>
-    request<Incident[]>("GET", `/api/v1/incidents${q({ status, team })}`),
+  listIncidents: (status = "open", team = "all", find: { q?: string; label?: string[] } = {}) =>
+    request<Incident[]>("GET", `/api/v1/incidents${q({ status, team, q: find.q, label: find.label })}`),
   getIncident: (id: string) => request<IncidentDetail>("GET", `/api/v1/incidents/${encodeURIComponent(id)}`),
   ackIncident: (id: string) => request<IncidentDetail>("POST", `/api/v1/incidents/${encodeURIComponent(id)}/ack`),
   reassignIncident: (id: string, body: ReassignIn) =>
@@ -603,6 +645,8 @@ export const oncallApi = {
 /** A short name leading the lock-screen title, the Android channel, the iOS interruption level. */
 export interface PushPrefs {
   label?: string | null; channel_id?: string | null; interruption?: "active" | "time-sensitive" | "passive" | null;
+  /** This build of the app confirms the pages it gets (native code; not every build has it). */
+  confirms?: boolean;
 }
 
 export interface Device {
@@ -693,6 +737,36 @@ export interface Related {
   related: { signature: string; alertname: string; episodes: number; together: number; ratio: number }[];
 }
 
+/* --- texts and calls: the providers ------------------------------------------------------ */
+
+export interface PhoneField {
+  name: string; label: string; hint: string; check: string; secret: boolean; required: boolean;
+  options: string[]; placeholder: string;
+}
+export interface PhoneKind { key: string; label: string; about: string; fields: PhoneField[] }
+export interface PhoneProvider {
+  id: string; name: string; kind: string; enabled: boolean; config: Record<string, string | boolean>;
+  /** Names of the stored secrets; their values are never returned. */
+  secrets_set: string[]; can_text: boolean; can_call: boolean;
+}
+export interface PhoneProviderIn { name: string; kind: string; enabled: boolean; values: Record<string, string | boolean> }
+export interface PhoneProviders {
+  providers: PhoneProvider[]; kinds: PhoneKind[];
+  /** Set up by the deployment, used only while the list is empty. */
+  environment: { name: string; can_text: boolean; can_call: boolean } | null;
+}
+
+const phonePath = (id: string) => `/api/v1/phone-providers/${encodeURIComponent(id)}`;
+export const phoneApi = {
+  list: () => request<PhoneProviders>("GET", "/api/v1/phone-providers"),
+  create: (body: PhoneProviderIn) => request<PhoneProvider>("POST", "/api/v1/phone-providers", body),
+  update: (id: string, body: PhoneProviderIn) => request<PhoneProvider>("PUT", phonePath(id), body),
+  remove: (id: string) => request<void>("DELETE", phonePath(id)),
+  order: (ids: string[]) => request<PhoneProvider[]>("PUT", "/api/v1/phone-providers/order", { ids }),
+  /** Texts or calls yourself, through this provider only. */
+  test: (id: string, kind: "sms" | "voice") => request<{ ok: boolean; error: string | null }>("POST", `${phonePath(id)}/test`, { kind }),
+};
+
 /* --- admin settings ------------------------------------------------------------------- */
 
 export type SettingKey = "prometheus_allowed_hosts" | "webhook_private_hosts" | "smtp_host" | "smtp_port" | "smtp_user"
@@ -758,4 +832,64 @@ export const runbookApi = {
 export const insightApi = {
   report: (days: number) => request<InsightReport>("GET", `/api/v1/insight${q({ days })}`),
   related: (signature: string, days = 30) => request<Related>("GET", `/api/v1/insight/related${q({ signature, days })}`),
+};
+
+/* --- M7: status components, the internal view -------------------------------------------- */
+
+export type ObservedState = "down" | "degraded" | "unknown" | "operational";
+export interface StatusReason {
+  source_id: string | null; state: ObservedState; text: string; since: string | null; alert_id: string | null;
+}
+export interface StatusSourceIn {
+  kind: "alerts" | "watch"; impact: "auto" | "degraded" | "down"; matchers: Matcher[]; watch_check_id: string | null;
+}
+export interface StatusSource extends StatusSourceIn { id: string; watch_name: string | null }
+export interface StatusComponent {
+  id: string; page_id: string; name: string; group: string; sources: StatusSource[];
+  state: ObservedState; since: string | null; why: StatusReason[];
+  /** What the public page says; null while the page is not public. */
+  public_state: Exclude<ObservedState, "unknown"> | null; differs: boolean;
+}
+export type EventState = "investigating" | "identified" | "monitoring" | "resolved";
+export type PublicImpact = "none" | "degraded" | "down";
+export interface StatusUpdate { id: string; at: string; state: EventState; impact: PublicImpact; text: string; author: string }
+export interface StatusEvent {
+  id: string; page_id: string; kind: string; title: string; impact: PublicImpact; state: EventState;
+  started_at: string; ended_at: string | null; created_by: string; component_ids: string[];
+  incidents: { id: string; number: number; title: string; status: Incident["status"] }[];
+  updates: StatusUpdate[];
+}
+export interface StatusEventIn { title: string; impact: PublicImpact; component_ids: string[] }
+export interface StatusComponentIn { name: string; group: string; page_id?: string; sources: StatusSourceIn[] }
+export interface StatusPage {
+  id: string; name: string; state: ObservedState | null; components: StatusComponent[];
+  published: boolean; slug: string | null; public_url: string | null; sending: boolean; withdrawing: boolean;
+  send_error: string | null; confirmed_at: string | null; events: StatusEvent[];
+}
+export interface StatusView { pages: StatusPage[]; silent_integrations: string[] }
+
+const statusPath = (kind: "pages" | "components" | "events" | "updates", id: string) => `/api/v1/status/${kind}/${encodeURIComponent(id)}`;
+export const statusApi = {
+  view: () => request<StatusView>("GET", "/api/v1/status"),
+  hosting: () => request<{ url: string | null; problem: string | null }>("GET", "/api/v1/status/hosting"),
+  createPage: (name: string, slug: string | null) => request<StatusPage>("POST", "/api/v1/status/pages", { name, slug }),
+  renamePage: (id: string, name: string) => request<StatusPage>("PUT", statusPath("pages", id), { name }),
+  deletePage: (id: string) => request<void>("DELETE", statusPath("pages", id)),
+  order: (id: string, ids: string[]) => request<StatusPage>("PUT", `${statusPath("pages", id)}/order`, { ids }),
+  createComponent: (pageId: string, body: StatusComponentIn) =>
+    request<StatusComponent>("POST", `${statusPath("pages", pageId)}/components`, body),
+  updateComponent: (id: string, body: StatusComponentIn) =>
+    request<StatusComponent>("PUT", statusPath("components", id), body),
+  deleteComponent: (id: string) => request<void>("DELETE", statusPath("components", id)),
+  publish: (id: string, slug: string) => request<StatusPage>("PUT", `${statusPath("pages", id)}/publication`, { slug }),
+  withdraw: (id: string) => request<StatusPage>("DELETE", `${statusPath("pages", id)}/publication`),
+  eventsFor: (incidentId: string) => request<StatusEvent[]>("GET", `/api/v1/status/events${q({ incident_id: incidentId })}`),
+  createEvent: (pageId: string, body: StatusEventIn & { state: EventState; text: string; incident_id: string | null }) =>
+    request<StatusEvent>("POST", `${statusPath("pages", pageId)}/events`, body),
+  updateEvent: (id: string, body: StatusEventIn) => request<StatusEvent>("PUT", statusPath("events", id), body),
+  deleteEvent: (id: string) => request<void>("DELETE", statusPath("events", id)),
+  postUpdate: (id: string, body: { state: EventState; text: string; impact: PublicImpact | null }) =>
+    request<StatusEvent>("POST", `${statusPath("events", id)}/updates`, body),
+  editUpdate: (id: string, text: string) => request<StatusEvent>("PUT", statusPath("updates", id), { text }),
+  deleteUpdate: (id: string) => request<StatusEvent>("DELETE", statusPath("updates", id)),
 };

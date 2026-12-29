@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { api, type Integration, type ShadowStatus } from "../api";
-import { useMe, useNow, usePoll } from "../app";
+import { api, paging, type Channel, type Integration, type ShadowStatus } from "../api";
+import { Link, useMe, useNow, usePoll } from "../app";
 import { Icon } from "../components/Icon";
 import { Empty, ErrorNotice, Field, ShowOnce } from "../components/ui";
 import { parseTs, relative } from "../time";
@@ -10,6 +10,7 @@ const KINDS = [
   { value: "prometheus", label: "Prometheus (direct)", hint: "Prometheus sends here instead of, or as well as, an Alertmanager." },
   { value: "alertmanager", label: "Alertmanager webhook", hint: "For an Alertmanager you keep — its webhook_configs payload." },
   { value: "webhook", label: "Generic webhook", hint: "Anything that can POST JSON: Grafana, CI, scripts." },
+  { value: "messages", label: "Messages (send)", hint: "Not alerts: a key another service uses to send reports and notes to the channels you allow here. Nothing it sends pages anyone." },
   { value: "internal", label: "Built-in", hint: "Shorthop's own alerts about its inputs." },
 ];
 
@@ -20,8 +21,9 @@ const STALE_MIN = 10;
 function health(i: Integration, now: number): { tone: string; text: string } {
   if (i.kind === "internal") return { tone: "neutral", text: "built-in" };
   if (!i.enabled) return { tone: "neutral", text: "disabled" };
-  if (!i.last_received_at) return { tone: "warn", text: "nothing received yet" };
+  if (!i.last_received_at) return { tone: "warn", text: i.kind === "messages" ? "nothing sent yet" : "nothing received yet" };
   const ageMin = (now - parseTs(i.last_received_at).getTime()) / 60000;
+  if (i.kind === "messages") return ageMin > 24 * 60 ? { tone: "neutral", text: "quiet" } : { tone: "ok", text: "sending" };
   if (i.kind === "prometheus") {
     if (!i.last_watchdog_at) return { tone: "warn", text: "no Watchdog seen" };
     const wd = (now - parseTs(i.last_watchdog_at).getTime()) / 60000;
@@ -43,6 +45,31 @@ function promSnippet(origin: string, token: string) {
         - targets: [${host.host}]`;
 }
 
+function messagesSnippet(origin: string, token: string, channel: string) {
+  return `curl -X POST ${origin}/api/v1/messages \\
+  -H 'Authorization: Bearer ${token}' \\
+  -H 'Content-Type: application/json' \\
+  -d '{"channels": ["${channel}"], "subject": "Weekly report", "text": "Hello from my service",
+       "idempotency_key": "weekly-report-2026w51"}'`;
+}
+
+/** The channels a message can go to: Jira is incident-shaped, so not offered. */
+const MESSAGE_KINDS: Channel["kind"][] = ["email", "slack", "webhook"];
+
+function ChannelPicker({ channels, value, onChange }: { channels: Channel[]; value: string[]; onChange: (v: string[]) => void }) {
+  const usable = channels.filter((c) => MESSAGE_KINDS.includes(c.kind));
+  if (!usable.length) return <p className="muted small">No email, Slack or webhook channels yet — <Link to="/channels">create one</Link> first.</p>;
+  return (
+    <div className="scope-grid">
+      {usable.map((c) => (
+        <label key={c.id} className="check"><input type="checkbox" checked={value.includes(c.id)}
+          onChange={(e) => onChange(e.target.checked ? [...value, c.id] : value.filter((x) => x !== c.id))} />
+          {" "}{c.name} <span className="muted small">{c.kind}{c.enabled ? "" : " · disabled"}</span></label>
+      ))}
+    </div>
+  );
+}
+
 export function Integrations() {
   const { can } = useMe();
   const now = useNow();
@@ -55,6 +82,7 @@ export function Integrations() {
   const [name, setName] = useState("");
   const [kind, setKind] = useState("prometheus");
   const [labels, setLabels] = useState("");
+  const [allowed, setAllowed] = useState<string[]>([]);
   const [created, setCreated] = useState<Integration | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -74,10 +102,12 @@ export function Integrations() {
     if (!extra) { setFormError("Extra labels must look like cluster=big, env=lab"); return; }
     setFormError(null);
     try {
-      const i = await api.createIntegration({ name: name.trim(), kind, extra_labels: extra });
+      const i = await api.createIntegration(kind === "messages"
+        ? { name: name.trim(), kind, extra_labels: {}, allowed_channels: allowed }
+        : { name: name.trim(), kind, extra_labels: extra });
       setCreated(i);
       setCreating(false);
-      setName(""); setLabels("");
+      setName(""); setLabels(""); setAllowed([]);
       refresh();
     } catch (e) {
       setFormError((e as Error).message);
@@ -146,6 +176,22 @@ export function Integrations() {
   };
 
   const manage = can("config:write");
+  // Channel names for messages keys; listing channels needs oncall:read, which viewers have.
+  const channels = usePoll(() => paging.listChannels(), [], 60000);
+  const channelName = (id: string) => channels.data?.find((c) => c.id === id)?.name ?? "(deleted channel)";
+  const [editChannels, setEditChannels] = useState<string | null>(null);
+  const [channelsDraft, setChannelsDraft] = useState<string[]>([]);
+
+  const saveChannels = async (i: Integration) => {
+    setActionError(null);
+    try {
+      await api.updateIntegration(i.id, { allowed_channels: channelsDraft });
+      setEditChannels(null);
+      refresh();
+    } catch (e) {
+      setActionError((e as Error).message);
+    }
+  };
 
   return (
     <div className="page">
@@ -166,6 +212,11 @@ export function Integrations() {
               <p className="muted small">Add to prometheus.yml (beside any Alertmanager you keep):</p>
               <pre className="snippet">{promSnippet(window.location.origin, created.token)}</pre>
             </>
+          ) : created.kind === "messages" ? (
+            <>
+              <p className="muted small">Give it to the service that sends. It may name only the channels allowed here; each message shows up in the <Link to="/messages">message log</Link>.</p>
+              <pre className="snippet">{messagesSnippet(window.location.origin, created.token, channelName((created.allowed_channels ?? [])[0] ?? ""))}</pre>
+            </>
           ) : (
             <p className="muted small">Send as <code>Authorization: Bearer …</code> to <code>{window.location.origin}{created.ingest_path}</code></p>
           )}
@@ -174,18 +225,25 @@ export function Integrations() {
 
       {creating && (
         <form className="card pad form-stack narrow" onSubmit={(e) => { e.preventDefault(); create(); }}>
-          <Field label="Name"><input required value={name} maxLength={200} onChange={(e) => setName(e.target.value)} placeholder="prometheus-big" /></Field>
+          <Field label="Name"><input required value={name} maxLength={200} onChange={(e) => setName(e.target.value)} placeholder={kind === "messages" ? "billing-reports" : "prometheus-big"} /></Field>
           <Field label="Kind" hint={KINDS.find((k) => k.value === kind)?.hint}>
             <select value={kind} onChange={(e) => setKind(e.target.value)}>
               {KINDS.map((k) => <option key={k.value} value={k.value}>{k.label}</option>)}
             </select>
           </Field>
-          <Field label="Extra labels (optional)" hint="Added to every alert from this sender, e.g. when two Prometheus servers set no external_labels.">
-            <input value={labels} onChange={(e) => setLabels(e.target.value)} placeholder="cluster=big, env=lab" />
-          </Field>
+          {kind === "messages" ? (
+            <fieldset>
+              <legend>May send to</legend>
+              <ChannelPicker channels={channels.data ?? []} value={allowed} onChange={setAllowed} />
+            </fieldset>
+          ) : (
+            <Field label="Extra labels (optional)" hint="Added to every alert from this sender, e.g. when two Prometheus servers set no external_labels.">
+              <input value={labels} onChange={(e) => setLabels(e.target.value)} placeholder="cluster=big, env=lab" />
+            </Field>
+          )}
           <ErrorNotice>{formError}</ErrorNotice>
           <div className="detail-actions">
-            <button className="btn-primary" disabled={!name.trim()}>Create</button>
+            <button className="btn-primary" disabled={!name.trim() || (kind === "messages" && !allowed.length)}>Create</button>
             <button type="button" className="btn-ghost" onClick={() => setCreating(false)}>Cancel</button>
           </div>
         </form>
@@ -210,10 +268,13 @@ export function Integrations() {
                   <p className="muted small">Shorthop's own alerts about its inputs: a Prometheus whose Watchdog went silent, or one that disagrees with what is open here. No door, no usable token.</p>
                 ) : (
                 <dl className="kv kv-inline">
-                  <div><dt>Last delivery</dt><dd>{relative(i.last_received_at, now)}</dd></div>
+                  <div><dt>{i.kind === "messages" ? "Last message" : "Last delivery"}</dt><dd>{relative(i.last_received_at, now)}</dd></div>
                   {i.kind === "prometheus" && <div><dt>Watchdog</dt><dd>{relative(i.last_watchdog_at, now)}</dd></div>}
                   <div><dt>Door</dt><dd><code>{i.ingest_path}</code></dd></div>
                   <div><dt>Token</dt><dd><code>{i.prefix}…</code></dd></div>
+                  {i.kind === "messages" && (
+                    <div><dt>Sends to</dt><dd>{(i.allowed_channels ?? []).map(channelName).join(", ")}</dd></div>
+                  )}
                   {Object.keys(i.extra_labels).length > 0 && (
                     <div><dt>Adds</dt><dd>{Object.entries(i.extra_labels).map(([k, v]) => `${k}=${v}`).join(", ")}</dd></div>
                   )}
@@ -247,6 +308,28 @@ export function Integrations() {
                           </button>
                         )}
                         {i.prometheus_url && <span className="muted small"><code>{i.prometheus_url}</code></span>}
+                      </div>
+                    )}
+                  </div>
+                )}
+                {i.kind === "messages" && (
+                  <div className="shadow-box">
+                    {editChannels === i.id ? (
+                      <form className="form-stack" onSubmit={(e) => { e.preventDefault(); saveChannels(i); }}>
+                        <ChannelPicker channels={channels.data ?? []} value={channelsDraft} onChange={setChannelsDraft} />
+                        <div className="row-actions">
+                          <button className="btn-primary btn-sm" disabled={!channelsDraft.length}>Save</button>
+                          <button type="button" className="btn-ghost btn-sm" onClick={() => setEditChannels(null)}>Cancel</button>
+                        </div>
+                      </form>
+                    ) : (
+                      <div className="row-actions">
+                        {manage && (
+                          <button className="btn-ghost btn-sm" onClick={() => { setEditChannels(i.id); setChannelsDraft(i.allowed_channels ?? []); }}>
+                            <Icon name="edit" size={14} /> Change channels
+                          </button>
+                        )}
+                        {manage && <Link to={`/messages?key=${encodeURIComponent(i.id)}`}>Messages from this key</Link>}
                       </div>
                     )}
                   </div>

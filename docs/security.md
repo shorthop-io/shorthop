@@ -17,6 +17,7 @@ arrived on, never by a header, so a misconfigured proxy cannot open the private 
 | | Looks like | Used by | Can |
 |---|---|---|---|
 | Integration token | `shi_…` | a sender (Prometheus, a webhook) | send alerts to its own door only |
+| Messages key | `shi_…` | a service that sends [messages](connect/messages.md) | post to the channels ticked on it, nothing else |
 | Personal token | `sh_…` | scripts, MCP | act as its owner, limited to the scopes it was made with |
 | Phone token | `shd_…` | the app | page, acknowledge, read the rota — never change configuration |
 

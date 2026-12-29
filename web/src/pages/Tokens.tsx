@@ -7,12 +7,13 @@ import { relative } from "../time";
 
 const ROLE_SCOPES: Record<string, string[]> = {
   viewer: ["alerts:read", "oncall:read"],
-  responder: ["alerts:read", "alerts:write", "oncall:read", "oncall:write"],
+  responder: ["alerts:read", "alerts:write", "oncall:read", "oncall:write", "status:publish"],
   admin: [...SCOPES],
 };
 
-/** API tokens + the API reference and MCP setup — the "API & MCP" tab of My account. */
-export function TokensPanel() {
+/** API & MCP: your personal tokens, the API reference and the MCP setup. Not in Settings, which is
+ * for admins only: every role makes its own tokens. */
+export function Tokens() {
   const { me } = useMe();
   const now = useNow(60000);
   const { data, error, refresh } = usePoll(() => api.listTokens(), []);
@@ -49,7 +50,8 @@ export function TokensPanel() {
   };
 
   return (
-    <div className="form-stack">
+    <div className="page form-stack">
+      <div className="section-head"><h2>API & MCP</h2></div>
       <p className="glance">Personal tokens act as you, for scripts and for Claude through MCP. A token never holds more than your role.</p>
 
       <div className="card pad api-help">

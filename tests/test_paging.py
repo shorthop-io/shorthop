@@ -501,3 +501,48 @@ def test_a_resolved_incident_can_be_snoozed_so_its_next_flap_does_not_page(clien
     assert len(new) == 1 and new[0].id != inc.id
     sent = SessionLocal.scalars(select(Notification).where(Notification.incident_id == new[0].id)).all()
     assert sent == []
+
+
+# --- one Incidents page: search, label filter, and the alerts that paged nobody ---------------
+
+def _titles(client, tok, **params):
+    r = client.get("/api/v1/incidents", headers=bearer(tok), query_string=params)
+    assert r.status_code == 200, r.json
+    return [i["title"] for i in r.json]
+
+
+def test_incidents_can_be_searched_by_name_number_and_label(client, setup):
+    client.post(PROM, headers=bearer(setup["itok"]), json=[
+        _prom_alert(pod="a", namespace="shop"), _prom_alert(pod="b", namespace="shop"),
+        _prom_alert(pod="a", namespace="db", **{"k8s.io/zone": "eu-1"})])
+    shop, dbi = _incidents() if _incidents()[0].group_labels["namespace"] == "shop" else _incidents()[::-1]
+    tok = setup["tok"]
+    assert len(_titles(client, tok, q="crash")) == 2          # any case
+    assert _titles(client, tok, q="nothing") == []
+    assert _titles(client, tok, q="%") == []                  # a wildcard is just a character
+    assert _titles(client, tok, q=f"#{dbi.number}") == [dbi.title]
+    assert _titles(client, tok, label="namespace=shop") == [shop.title]
+    # ONE alert must carry all of them: pod=b is in shop only.
+    assert _titles(client, tok, label=["namespace=db", "pod=b"]) == []
+    assert _titles(client, tok, label=["namespace=shop", "pod=b"]) == [shop.title]
+    assert _titles(client, tok, label="k8s.io/zone=eu-1") == [dbi.title]
+    assert client.get("/api/v1/incidents?label=oops", headers=bearer(tok)).status_code == 422
+
+
+def test_an_incident_row_says_what_is_wrong_and_only_what_all_its_alerts_share(client, setup):
+    client.post(PROM, headers=bearer(setup["itok"]), json=[
+        _prom_alert(pod="a", namespace="shop"), _prom_alert(pod="b", namespace="shop")])
+    (row,) = client.get("/api/v1/incidents", headers=bearer(setup["tok"])).json
+    assert row["alert_count"] == 2 and row["common_labels"]["namespace"] == "shop"
+    assert "pod" not in row["common_labels"]
+    assert row["summary"]
+
+
+def test_alerts_that_matched_no_route_can_be_listed_alone(client, setup):
+    client.post(PROM, headers=bearer(setup["itok"]), json=[
+        _prom_alert(pod="a"), _prom_alert(alertname="NobodyRoutesThis")])
+    names = lambda q: {a["alertname"] for a in client.get(  # noqa: E731
+        f"/api/v1/alerts{q}", headers=bearer(setup["tok"])).json}
+    assert names("?routed=false") == {"NobodyRoutesThis"}
+    assert names("?routed=true") == {"CrashLoop"}
+    assert names("") == {"NobodyRoutesThis", "CrashLoop"}

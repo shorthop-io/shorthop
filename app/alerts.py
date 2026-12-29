@@ -41,6 +41,15 @@ class AlertError(ValueError):
     """Caller-safe refusal; the message is shown to the client."""
 
 
+class PolicyChoice(AlertError):
+    """The team has several escalation policies and none is its default. `policies` are the
+    ones to choose from, for a caller that can offer them (Slack's buttons)."""
+
+    def __init__(self, message: str, policies: list):
+        super().__init__(message)
+        self.policies = policies
+
+
 @dataclass
 class IncomingAlert:
     """One alert, normalised from any of the three wire formats."""
@@ -303,8 +312,10 @@ def add_note(occurrence_id: str, actor: str, text: str, kind: str = "note") -> O
 # --- reading ------------------------------------------------------------------------
 
 def list_occurrences(status: str = "open", label_filters: dict[str, str] | None = None,
-                     q: str = "", team_id: str | None = None, limit: int = 100):
-    """status: open | firing | acknowledged | resolved | all."""
+                     q: str = "", team_id: str | None = None, limit: int = 100,
+                     routed: bool | None = None):
+    """status: open | firing | acknowledged | resolved | all. routed=False: only alerts that
+    belong to no incident, i.e. matched no route and paged nobody."""
     stmt = select(Occurrence)
     if status == "open":
         stmt = stmt.where(Occurrence.resolved_at.is_(None))
@@ -312,6 +323,9 @@ def list_occurrences(status: str = "open", label_filters: dict[str, str] | None 
         stmt = stmt.where(Occurrence.status == status)
     if team_id:
         stmt = stmt.where(Occurrence.team_id == team_id)
+    if routed is not None:
+        stmt = stmt.where(Occurrence.incident_id.is_not(None) if routed
+                          else Occurrence.incident_id.is_(None))
     if q:
         stmt = stmt.where(Occurrence.alertname.ilike(f"%{q}%"))
     order = (Occurrence.resolved_at.desc() if status == "resolved"

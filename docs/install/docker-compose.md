@@ -76,7 +76,7 @@ docker compose pull && docker compose up -d
 ```
 
 The database is migrated on start. `SHORTHOP_VERSION=0` follows every 0.x release; pin an exact
-version (e.g. `0.1.0`) to upgrade on your own schedule. Back up first — see
+version (e.g. `0.3.0`) to upgrade on your own schedule. Back up first — see
 [Running it](../operations.md#backups).
 
 Next: [first steps](../getting-started.md).

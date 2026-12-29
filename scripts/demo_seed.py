@@ -20,10 +20,10 @@ from app import alerts as ops  # noqa: E402
 from app.auth import INTEGRATION_TOKEN_PREFIX, hash_password, new_token  # noqa: E402
 from app.db import SessionLocal  # noqa: E402
 from app.models import (  # noqa: E402
-    Channel, EscalationPolicy, Incident, Inhibition, Integration, JiraIssue, LabelRule, Notification, Occurrence, Route,
+    Channel, EscalationPolicy, PhoneProvider, Incident, Inhibition, Integration, JiraIssue, LabelRule, Notification, Occurrence, Route,
     Schedule,
-    McpServer, Runbook, RunbookVersion, ScheduleOverride, SuggestionMark, Team, TeamMember, TimelineEvent,
-    TriageJob, TriageProfile, User, now,
+    McpServer, Message, MessageAttachment, MessageDelivery, Runbook, RunbookVersion, ScheduleOverride, SuggestionMark, Team, TeamMember, TimelineEvent,
+    StatusComponent, StatusEvent, StatusPage, StatusSource, StatusUpdate, TriageJob, TriageProfile, User, now,
 )
 
 DEMO_PASSWORD = "demo-password-123"
@@ -61,6 +61,7 @@ slack_ch = Channel(name="ops-alerts (Slack)", kind="slack",
 db.add(slack_ch)
 hook_ch = Channel(name="team chat", kind="webhook", config={"url": "https://hooks.example.com/shorthop"},
                   secret="shs_demo")
+desk_ch = Channel(name="operations desk", kind="phone", config={"number": "+46700000001", "method": "voice"})
 jira_ch = Channel(name="ops jira", kind="jira", config={
     "site": "https://acme.atlassian.net", "email": "shorthop@example.com", "api_token": "demo-token",
     "project_key": "OPS", "issue_type": "Incident", "labels": ["prod"]})
@@ -72,7 +73,7 @@ agent_ch = Channel(name="ai triage", kind="webhook", secret="shs_demo_agent", co
 old_agent_ch = Channel(name="dba triage bot", kind="webhook", secret="shs_demo_old", config={
     "url": "https://dba-bot.example.com/in", "events": ["triggered"],
     "body_template": '{"incident_id": "{{incident_id}}", "alerts": "{{alerts_text}}"}'})
-db.add_all([ops_mail, hook_ch, jira_ch, agent_ch, old_agent_ch])
+db.add_all([ops_mail, hook_ch, desk_ch, jira_ch, agent_ch, old_agent_ch])
 db.flush()
 agent_profile = TriageProfile(name="our agent", mode="webhook", channel_id=agent_ch.id)
 # The built-in engine (P4): a gateway with a cached tool list, and a profile that uses it.
@@ -96,6 +97,16 @@ db.flush()
 policy = EscalationPolicy(name="platform on-call", team_id=team.id, repeat=1, steps=[
     {"delay_minutes": 0, "targets": [{"type": "user", "id": bob.id}, {"type": "channel", "id": hook_ch.id}]},
     {"delay_minutes": 10, "targets": [{"type": "team", "id": team.id}, {"type": "channel", "id": ops_mail.id}]},
+    {"delay_minutes": 10, "targets": [{"type": "team", "id": team.id}, {"type": "channel", "id": desk_ch.id}], "reach": "voice"},
+])
+# Texts and calls: one in use, a backup, one switched off. Fake keys: nothing can be sent.
+db.add_all([
+    PhoneProvider(name="46elks Sweden", kind="46elks", position=10, config={
+        "user": "u-demo", "sms_from": "Shorthop", "voice_from": "+46700000002"}, secrets={"secret": "demo"}),
+    PhoneProvider(name="Twilio global", kind="twilio", position=20, config={
+        "user": "AC" + "0" * 32, "sms_from": "+15550000001"}, secrets={"secret": "demo"}),
+    PhoneProvider(name="Sinch", kind="sinch", position=30, enabled=False, config={
+        "project_id": "demo", "key_id": "demo", "region": "eu", "voice_from": "+46700000003"}, secrets={"key_secret": "demo"}),
 ])
 db.add(policy)
 db.add(EscalationPolicy(name="databases on-call", team_id=dba.id, repeat=0, steps=[
@@ -107,7 +118,8 @@ db.add_all([
     Route(position=20, name="platform", matchers=[{"name": "severity", "value": "critical|warning", "isRegex": True, "isEqual": True}],
           team_id=team.id, escalation_policy_id=policy.id, group_by=["alertname", "namespace"],
           triage_profile_id=agent_profile.id),
-    Route(position=30, name="everything else", matchers=[], group_by=["alertname"]),
+    Route(position=30, name="everything else", group_by=["alertname"],
+          matchers=[{"name": "severity", "value": "none", "isRegex": False, "isEqual": False}]),
 ])
 # Label rules: the general rule first, the exception below it (a later rule wins).
 WARN = {"name": "severity", "value": "warning", "isRegex": False, "isEqual": True}
@@ -171,12 +183,23 @@ fire(prom, "KubePodCrashLooping", "warning", {"namespace": "service", "pod": "ap
      "https://runbooks.prometheus-operator.dev/runbooks/kubernetes/kubepodcrashlooping")
 fire(prom, "KubeJobFailed", "warning", {"namespace": "service", "job_name": "charter-weather-scan-29860333"},
      "Job service/charter-weather-scan-29860333 failed to complete.", 95)
+# The same job failing twice more: one incident, three alerts.
+for job, minutes in (("charter-weather-scan-29860393", 65), ("invoice-export-29860410", 48)):
+    fire(prom, "KubeJobFailed", "warning", {"namespace": "service", "job_name": job},
+         f"Job service/{job} failed to complete.", minutes)
+# Matches no route: under Incidents → Not paged.
+fire(prom, "CertificateRenewalDue", "none", {"namespace": "ingress", "service": "gateway"},
+     "The certificate for shop.example.com is renewed in 20 days", 180)
 fire(prom, "AisFeedStale", "warning", {"namespace": "service", "org": "msida"},
      "AIS feed: silent socket for 15 min", 6)
 fire(prom, "PostgresReplicationLag", "critical", {"namespace": "database", "instance": "postgres-standby:5432"},
      "The standby is 412 s behind the primary", 6)
 fire(prom, "DiskSpaceLow", "info", {"instance": "big:9100", "mountpoint": "/opt"},
      "Filesystem /opt has 18% free", 300)
+fire(prom, "WebLatencyHigh", "warning", {"namespace": "web", "service": "shop"},
+     "p95 latency of shop is 2.4 s", 200)
+ops.resolve(db.query(Occurrence).filter(Occurrence.alertname == "WebLatencyHigh").first().id, "bob@example.com",
+            category="scaled", note="Two more replicas; the campaign mail had just gone out.")
 fire(hook, "NightlyBackupFailed", "critical", {"service": "billing"},
      "Nightly backup of billing failed: upload timed out", 40)
 
@@ -229,6 +252,11 @@ ops.add_note(crash.id, "ai-triage@example.com",
              "OOMKilled 4 times in 10 min (limit 128Mi, peak 131Mi) since image 3f2a1c rolled out "
              "at 09:12. Last time this was fixed by raising the memory limit to 256Mi. Next step: "
              "check the new image's memory use, or roll back.", kind="suggestion")
+# The same on an incident of ONE alert, where the incident page shows everything itself.
+lag = db.query(Occurrence).filter(Occurrence.alertname == "PostgresReplicationLag").first()
+ops.add_note(lag.id, "ai-triage@example.com",
+             "The standby stopped replaying at 07:02: a long report query on it holds back the WAL. "
+             "Next step: cancel the query, or wait for it to end.", kind="suggestion")
 # A runbook that began as an earlier suggestion, and two people's marks on today's one.
 sugg = db.query(TimelineEvent).filter(TimelineEvent.kind == "suggestion",
                                       TimelineEvent.occurrence_id == crash.id).first()
@@ -321,5 +349,77 @@ for k, inc in enumerate(db.query(Incident).filter(Incident.resolved_at.is_(None)
                      pending_comments=["boss: looking"] if k == 0 else [],
                      dirty=k == 0, attempts=2 if k == 0 else 0,
                      error="Jira answered HTTP 503: Service Unavailable" if k == 0 else None))
+# Messages (M6): a key two services send with, a sent report, one still retrying, one failed.
+billing_key = integ("billing reports", "messages", allowed_channels=[ops_mail.id, slack_ch.id],
+                    last_received_at=t - dt.timedelta(hours=2))
+db.flush()
+for ago, subject, text, outcome in (
+        (2, "Weekly billing — 2026 w51", "Invoices sent: 214\nPaid: 198\nOverdue: 16 (€4 120)", "sent"),
+        (5, None, "Nightly berth sync finished in 4 min 12 s. 3 berths changed owner.", "pending"),
+        (26, "Monthly payouts", "Payout file for November is attached in the portal.", "failed")):
+    msg = Message(integration_id=billing_key.id, sender=billing_key.name, subject=subject, text=text,
+                  idempotency_key=f"demo-{ago}", created_at=t - dt.timedelta(hours=ago))
+    msg.deliveries = [
+        MessageDelivery(channel_id=ops_mail.id, channel_name=ops_mail.name, kind="email",
+                        destination="ops@example.com", status=outcome,
+                        attempts={"sent": 1, "pending": 2, "failed": 5}[outcome],
+                        error={"sent": None, "pending": "SMTP: SMTPServerDisconnected: Connection unexpectedly closed",
+                               "failed": "SMTP: SMTPRecipientsRefused: ops@example.com"}[outcome],
+                        next_attempt_at=t + dt.timedelta(minutes=1),
+                        sent_at=t - dt.timedelta(hours=ago) if outcome == "sent" else None),
+        MessageDelivery(channel_id=slack_ch.id, channel_name=slack_ch.name, kind="slack", status="sent",
+                        attempts=1, sent_at=t - dt.timedelta(hours=ago))]
+    if outcome != "pending":
+        msg.attachments = [MessageAttachment(name="billing-w51.csv", content_type="text/csv", size=48213,
+                                             data=None if outcome == "sent" else b"demo")]
+    db.add(msg)
+# Status components (M7): every observed state, grouped and not, one page still empty.
+def eq(name, value):
+    return [{"name": name, "value": value, "isRegex": False, "isEqual": True}]
+
+
+shop = StatusPage(name="Web shop")
+shop.components = [
+    StatusComponent(name=name, group=group, position=(k + 1) * 10,
+                    sources=[StatusSource(position=j, **src) for j, src in enumerate(srcs)])
+    for k, (name, group, srcs) in enumerate((
+        ("Payments", "Checkout", [{"kind": "alerts", "matchers": eq("service", "payments")}]),
+        ("Invoices", "Checkout", [{"kind": "alerts", "matchers": eq("service", "billing")},
+                                  {"kind": "alerts", "impact": "degraded", "matchers": eq("namespace", "database")}]),
+        ("API", "Platform", [{"kind": "alerts", "matchers": eq("namespace", "service")}]),
+        ("Search", "Platform", []),
+        ("Nightly exports", "Platform", [{"kind": "watch", "watch_check_id": "0" * 36,
+                                          "watch_seen": {"name": "nightly exports", "state": "new"},
+                                          "watch_seen_at": t}])))]
+db.add_all([shop, StatusPage(name="Partner portal")])
 db.commit()
+# ... and one of them public: an open event about a resolved incident, a past one, and a page that
+# says "operational" where Shorthop sees a problem. Never sent: nothing here is due.
+shop.slug, shop.published, shop.published_at = "web-shop", True, t - dt.timedelta(days=60)
+shop.public_url = "https://status.example.com/web-shop"
+shop.revision = shop.sent_revision = 1
+for c in shop.components:
+    c.created_at = shop.published_at
+
+
+def told(title, component, incident, *updates):
+    e = StatusEvent(page_id=shop.id, title=title, created_by="anna@example.com", components=[component],
+                    incidents=[incident] if incident else [], started_at=updates[0][0],
+                    impact=updates[-1][2], state=updates[-1][1])
+    e.updates = [StatusUpdate(at=at, state=s, impact=i, text=text, author="anna@example.com")
+                 for at, s, i, text in updates]
+    e.ended_at = e.updates[-1].at if e.state == "resolved" else None
+    db.add(e)
+
+
+closed = db.query(Incident).filter(Incident.status == "resolved").first()
+told("Search is slow", shop.components[3], closed,
+     (t - dt.timedelta(minutes=50), "investigating", "down", "Search returns errors. Everything else in the shop works.\nNext update within 30 minutes."),
+     (t - dt.timedelta(minutes=20), "monitoring", "degraded", "Search is back but slower than usual. We are watching it."))
+told("Card payments failed", shop.components[0], None,
+     (t - dt.timedelta(days=9), "investigating", "down", "Some card payments fail. Other ways to pay work."),
+     (t - dt.timedelta(days=9) + dt.timedelta(minutes=48), "resolved", "down", "All card payments work again."))
+db.commit()
+from app import status  # noqa: E402
+status.evaluate()
 print("seeded — sign in as admin@example.com /", DEMO_PASSWORD)

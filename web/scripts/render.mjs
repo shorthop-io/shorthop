@@ -46,8 +46,11 @@ for (const i of await (await fetch(`${BASE}/api/v1/incidents?status=all`, { head
   const d = await (await fetch(`${BASE}/api/v1/incidents/${i.id}`, { headers: { cookie } })).json();
   if ((d.triage_jobs || []).some((j) => j.model)) { ranInc = d; break; }
 }
+const lag = alerts.find((a) => a.alertname === "PostgresReplicationLag");
+const fixedOne = (await (await fetch(`${BASE}/api/v1/alerts?status=resolved&q=WebLatencyHigh`, { headers: { cookie } })).json())[0];
+const several = incs.find((i) => i.alert_count > 1);
 const silencedInc = incs.find((i) => i.silence);
-const resolvedOne = (await (await fetch(`${BASE}/api/v1/alerts?status=resolved`, { headers: { cookie } })).json())[0];
+const resolvedOne = (await (await fetch(`${BASE}/api/v1/alerts?status=resolved&routed=true`, { headers: { cookie } })).json())[0];
 const PAGES = [
   ["incidents", "/incidents"],
   ["incident-detail", `/incidents/${incs[0].id}`],
@@ -95,10 +98,32 @@ const PAGES = [
   // Behind a click: the route editor of the route with triage on (the egress sentence shows).
   ["routing-edit-triage", "/routing", `setTimeout(() => [...document.querySelectorAll(".route-row")].find((r) => r.textContent.includes("triage"))?.querySelector("button:not([aria-label])")?.click(), 400)`],
   ["inhibitions", "/inhibitions"],
+  // Behind clicks: a new provider with the most fields (Vonage), and a policy step's "Reach them by".
+  ["channels-provider", "/channels", `setTimeout(() => { [...document.querySelectorAll("button")].find((b) => b.textContent.includes("Add provider"))?.click(); setTimeout(() => { const s = document.querySelector(".phone-providers form select"); const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set; set.call(s, "vonage"); s.dispatchEvent(new Event("change", { bubbles: true })); s.scrollIntoView(); }, 200); }, 400)`],
+  ["escalation-edit", "/escalation", `setTimeout(() => [...document.querySelectorAll("section.card button")].find((b) => b.textContent.includes("Edit"))?.click(), 400)`],
   ["deliveries", "/deliveries"],
+  ["messages", "/messages"],
+  ["messages-open", "/messages", `setTimeout(() => document.querySelector("tbody .link-btn")?.click(), 400)`],
+  ["status", "/status"],
+  // Behind clicks: a component with two sources being edited, with "Which alerts match now?" answered.
+  ["status-edit", "/status", `setTimeout(() => { [...document.querySelectorAll(".st-row")].find((r) => r.textContent.includes("Invoices"))?.querySelector("button:not([aria-label])")?.click(); setTimeout(() => [...document.querySelectorAll("button")].find((b) => b.textContent.includes("Which alerts match"))?.click(), 200); }, 300)`],
+  // The forms for telling customers: a new event, and an update on the open one.
+  ["status-tell", "/status", `setTimeout(() => { for (const t of ["New update", "Post update"]) [...document.querySelectorAll("button")].find((b) => b.textContent.includes(t))?.click(); }, 300)`],
+  // Behind a click: a new page, with its public address (shown only when a relay says where it hosts).
+  ["status-new", "/status", `setTimeout(() => { [...document.querySelectorAll("button")].find((b) => b.textContent.includes("New page"))?.click(); setTimeout(() => { const n = document.querySelector("input[placeholder='Web shop']"); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(n, "Acme Shop"); n.dispatchEvent(new Event("input", { bubbles: true })); }, 200); }, 300)`],
+  ["status-address", "/status", `setTimeout(() => [...document.querySelectorAll("button")].find((b) => b.textContent.includes("Change address"))?.click(), 300)`],
   ["insight", "/insight"],
-  ["alerts", "/alerts"],
-  ["alerts-resolved", "/alerts?status=resolved"],
+  // One page for incidents and alerts: the ones nobody was paged for, a search, the old address.
+  ["incidents-unpaged", "/incidents?status=unpaged"],
+  ["incidents-resolved", "/incidents?status=resolved&team=all"],
+  ["incidents-search", "/incidents?status=all&team=all&label=namespace%3Dservice"],
+  ["incidents-search-unpaged", "/incidents?status=all&team=all&q=certificate"],
+  ["alerts-old-link", "/alerts?status=firing"],
+  // One alert: everything about it is on the incident. Several: a list, each opened in place.
+  ["incident-single", `/incidents/${lag.incident_id}`],
+  ["incident-single-resolved", `/incidents/${fixedOne.incident_id}`],
+  ["incident-promote", `/incidents/${lag.incident_id}`, `setTimeout(() => [...document.querySelectorAll(".suggestion-actions button")].find((b) => b.textContent.includes("Add to runbook"))?.click(), 400)`],
+  ["incident-several", `/incidents/${several.id}`, `setTimeout(() => document.querySelector(".incident-alert-head")?.click(), 400)`],
   ["alert-detail", `/alerts/${crash.id}`],
   ["alert-detail-resolved", `/alerts/${resolvedOne.id}`],
   // Behind clicks (AI triage P3): the runbook editor, and a suggestion promoted into it.
@@ -108,6 +133,7 @@ const PAGES = [
   ["silences", "/silences"],
   ["silence-new", `/silences/new?alert=${crash.id}`],
   ["integrations", "/integrations"],
+  ["integrations-new-messages", "/integrations", `setTimeout(() => { [...document.querySelectorAll("button")].find((b) => b.textContent.includes("New integration"))?.click(); setTimeout(() => { const s = document.querySelector("form select"); const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set; set.call(s, "messages"); s.dispatchEvent(new Event("change", { bubbles: true })); }, 200); }, 400)`],
   ["people", "/people"],
   ["account", "/account"],
   ["account-paging", "/account?tab=paging"],
@@ -115,9 +141,9 @@ const PAGES = [
   ["account-appearance", "/account?tab=appearance"],
   ["account-calendar", "/account?tab=calendar"],
   ["account-calendar-created", "/account?tab=calendar", `[...document.querySelectorAll("button")].find((b) => b.textContent.includes("Create subscription link"))?.click()`],
-  ["tokens", "/account?tab=api"],
+  ["tokens", "/api-mcp"],
   // Behind a click: a token just created — the curl, MCP command and .mcp.json snippets.
-  ["tokens-created", "/account?tab=api", `(() => { const n = document.querySelector("input[placeholder='claude on my laptop']"); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set; set.call(n, "claude on my laptop"); n.dispatchEvent(new Event("input", { bubbles: true })); setTimeout(() => [...document.querySelectorAll("button")].find((b) => b.textContent.includes("Create token"))?.click(), 100); })()`],
+  ["tokens-created", "/api-mcp", `(() => { const n = document.querySelector("input[placeholder='claude on my laptop']"); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set; set.call(n, "claude on my laptop"); n.dispatchEvent(new Event("input", { bubbles: true })); setTimeout(() => [...document.querySelectorAll("button")].find((b) => b.textContent.includes("Create token"))?.click(), 100); })()`],
   // Behind a click: the pairing panel (code + QR) only exists after "Add a phone".
   ["tokens-pairing", "/account?tab=phones", `[...document.querySelectorAll("button")].find((b) => b.textContent.includes("Add a phone"))?.click()`],
   ["audit", "/audit"],

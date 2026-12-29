@@ -24,7 +24,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from . import config as cfg
-from . import locks
+from . import locks, telephony
 from . import settings as st
 from .core import contact, matchers, routing
 from .core import levels as lv
@@ -181,14 +181,22 @@ def acknowledge(incident_id: str, actor: str) -> Incident:
     return inc
 
 
+def team_policies(db, team: Team) -> list[EscalationPolicy]:
+    """The policies that may page this team when nobody named one: just its default when it
+    has one, else all it owns. Exactly one = no need to ask."""
+    own = db.scalars(select(EscalationPolicy).where(EscalationPolicy.team_id == team.id)
+                     .order_by(EscalationPolicy.name)).all()
+    return [p for p in own if p.is_default] or list(own)
+
+
 def reassign(incident_id: str, actor: str, team_id: str, policy_id: str | None,
              note: str | None = None, page: bool = True) -> Incident:
     """Move an incident to another team — it was routed wrong, or it turned out to be theirs.
 
     * The incident and its alerts take the new team; new alerts in the same group keep
       joining it, so it stays with the new team.
-    * `policy_id` decides who is paged. None = the team's own policy when it has exactly one
-      (the caller is told to choose when it has several or none — a silent "nobody" is worse).
+    * `policy_id` decides who is paged. None = the team's default policy, or its only one
+      (the caller is told to choose otherwise — a silent "nobody" is worse).
     * Pages still QUEUED for the old policy are cancelled (status suppressed, with the reason):
       the old team should not get a page about something that is no longer theirs.
     * page=True (and always when still triggered): escalation restarts at step 1 of the new
@@ -210,12 +218,11 @@ def reassign(incident_id: str, actor: str, team_id: str, policy_id: str | None,
         if policy is None:
             raise AlertError("that escalation policy does not exist")
     else:
-        own = db.scalars(select(EscalationPolicy).where(EscalationPolicy.team_id == team.id)
-                         .order_by(EscalationPolicy.name)).all()
+        own = team_policies(db, team)
         if len(own) != 1:
             raise AlertError(
                 f"team {team.name} has {'no' if not own else len(own)} escalation "
-                f"polic{'y' if len(own) == 1 else 'ies'} — choose which one pages them")
+                "policies — choose which one pages them")
         policy = own[0]
     if team.id == inc.team_id and policy.id == inc.escalation_policy_id:
         raise AlertError("the incident is already with that team and policy")
@@ -495,7 +502,7 @@ def find_team(ref: str) -> Team | None:
 
 
 def page_team(team_id: str, actor: str, message: str, level: str | None = None,
-              policy_id: str | None = None, via: str = "") -> Incident:
+              policy_id: str | None = None, via: str = "", request: str | None = None) -> Incident:
     """A person asks a team for help: a new incident owned by that team, paged NOW by the
     team's escalation policy — no alert sender involved.
 
@@ -507,10 +514,13 @@ def page_team(team_id: str, actor: str, message: str, level: str | None = None,
 
     Level: the one named, else the most urgent — asking a team for help means "page them",
     and saying P3 is how to make it a softer ask. The level counts as set by a person.
-    Policy: the one given, else the team's own when it has exactly one (as for a move)."""
+    Policy: the one given, else the team's default, else its only one (as for a move);
+    several and no default raises PolicyChoice.
+    `request`: the caller's id for this request. A second call with the same one returns the
+    incident the first one opened — a button clicked twice must not page twice."""
     import uuid
 
-    from .alerts import AlertError
+    from .alerts import AlertError, PolicyChoice
     from .core import identity
     from .selfmon import internal_integration
 
@@ -526,8 +536,7 @@ def page_team(team_id: str, actor: str, message: str, level: str | None = None,
         if policy is None:
             raise AlertError("that escalation policy does not exist")
     else:
-        own = db.scalars(select(EscalationPolicy).where(EscalationPolicy.team_id == team.id)
-                         .order_by(EscalationPolicy.name)).all()
+        own = team_policies(db, team)
         if not own:
             # None owned by the team: the one its routes already page it with, if just one.
             ids = {r.escalation_policy_id for r in db.scalars(select(Route).where(
@@ -537,8 +546,8 @@ def page_team(team_id: str, actor: str, message: str, level: str | None = None,
             raise AlertError(f"team {team.name} has no escalation policy — give it one "
                              "(Escalation), so Shorthop knows who to page")
         if len(own) > 1:
-            raise AlertError(f"team {team.name} is paged by {len(own)} escalation policies "
-                             f"({', '.join(p.name for p in own)}) — choose which one")
+            raise PolicyChoice(f"team {team.name} is paged by {len(own)} escalation policies "
+                               f"({', '.join(p.name for p in own)}) — choose which one", own)
         policy = own[0]
     levels = st.incident_levels()
     chosen = lv.find(levels, level) if level else levels[0]
@@ -547,7 +556,15 @@ def page_team(team_id: str, actor: str, message: str, level: str | None = None,
 
     internal = internal_integration()
     t = now()
-    request = uuid.uuid4().hex[:12]
+    if request:
+        # Under the same lock that numbers incidents, so two replicas cannot both miss it.
+        locks.xact_lock(db, locks.KEY_INCIDENT_NUMBER)
+        asked = db.scalar(select(Incident).where(
+            Incident.group_key == identity.fingerprint("help", {"request": request})))
+        if asked is not None:
+            db.commit()
+            return asked
+    request = request or uuid.uuid4().hex[:12]
     labels = {"alertname": HELP_ALERTNAME, "team": team.slug, "severity": chosen["severity"],
               "level": chosen["name"], "request": request}
     sig, sig_labels = identity.signature(labels, ["request", "severity", "level"])
@@ -602,10 +619,22 @@ def after_alerts_resolved(occs: list[Occurrence], actor: str = "") -> None:
 
 # --- escalation ----------------------------------------------------------------------------
 
-def _destinations(db, targets: list[dict], severity: str = "") -> list[dict]:
+def reachable_by(db, u: User, method: str) -> bool:
+    """Can this person be paged this way at all? Decides whether a step's `reach` applies."""
+    if method == "push":
+        return db.scalar(select(Device.id).where(
+            Device.user_id == u.id, Device.revoked.is_(False), Device.push_token.is_not(None)).limit(1)) is not None
+    return telephony.ready(method) and telephony.e164(u.phone) is not None
+
+
+def _destinations(db, targets: list[dict], severity: str = "", reach: str | None = None) -> list[dict]:
     """Resolve step targets to concrete destinations, de-duplicated. A target that resolves to
     nothing (deleted user, empty team, disabled channel) is reported, not silently dropped.
-    `delay_minutes` > 0 = a page from a person's delayed contact rule."""
+    `delay_minutes` > 0 = a page from a person's delayed contact rule.
+
+    `reach` = the step says how its people are paged (push, a text, a call), at once and instead
+    of by their own rules. ☠️ Somebody who cannot be reached that way is paged by their own
+    rules after all: a missing phone number must not mean that nobody is told."""
     out, seen = [], set()
 
     def add(kind, target, destination, channel_id=None, delay=0):
@@ -620,7 +649,10 @@ def _destinations(db, targets: list[dict], severity: str = "") -> list[dict]:
         admits this severity is a page, by email or on every paired phone, after its delay.
         No rules = email + every phone at once."""
         devices = None
-        for rule in contact.applicable(u.contact_rules, severity):
+        rules = contact.applicable(u.contact_rules, severity)
+        if reach and reachable_by(db, u, reach):
+            rules = [{"method": reach, "delay_minutes": 0}]
+        for rule in rules:
             delay = rule["delay_minutes"]
             later = f" (after {delay} min)" if delay else ""
             if rule["method"] == "email":
@@ -628,6 +660,10 @@ def _destinations(db, targets: list[dict], severity: str = "") -> list[dict]:
             elif rule["method"] == "slack":
                 # The DM conversation is found at send time (by email the first time).
                 add("slack", f"user {u.email}{why} — Slack{later}", f"user:{u.id}", None, delay)
+            elif rule["method"] in contact.NEED_A_NUMBER:
+                # The number is read at send time and never written to the delivery log.
+                what = "text" if rule["method"] == "sms" else "call"
+                add(rule["method"], f"user {u.email}{why} — {what}{later}", f"user:{u.id}", None, delay)
             else:
                 if devices is None:
                     devices = db.scalars(select(Device).where(
@@ -670,6 +706,10 @@ def _destinations(db, targets: list[dict], severity: str = "") -> list[dict]:
             elif ch.kind == "jira":
                 add("jira", f"channel {ch.name}",
                     "Jira " + ((ch.config or {}).get("project_key") or "?"), ch.id)
+            elif ch.kind == "phone":
+                # The number stays out of the delivery log, like a person's.
+                add("sms" if (ch.config or {}).get("method") == "sms" else "voice",
+                    f"channel {ch.name}", f"channel:{ch.id}", ch.id)
     return out
 
 
@@ -749,7 +789,7 @@ def _run_step(db, inc: Incident, t: dt.datetime) -> None:
 
     idx = inc.next_step
     step = steps[idx]
-    dests = _destinations(db, step.get("targets", []), inc.severity)
+    dests = _destinations(db, step.get("targets", []), inc.severity, step.get("reach"))
     event = "triggered" if (idx == 0 and inc.pass_no == 0) else "escalated"
     for d in dests:
         delay = d.get("delay_minutes", 0)
@@ -780,7 +820,8 @@ def _run_step(db, inc: Incident, t: dt.datetime) -> None:
 
 
 def _enqueue_resolved(db, inc: Incident) -> None:
-    """Tell everyone who was told about it that it is over (each destination once)."""
+    """Tell everyone who was told about it that it is over (each destination once). Not by text
+    or call: those are for waking somebody up."""
     told = db.scalars(select(Notification).where(
         Notification.incident_id == inc.id, Notification.event.in_(("triggered", "escalated")),
         Notification.status.in_(("pending", "sent")))).all()
@@ -788,6 +829,8 @@ def _enqueue_resolved(db, inc: Incident) -> None:
     for n in told:
         if n.until_ack and n.status == "pending":
             continue  # a delayed page that never went out: nothing to take back
+        if n.kind in contact.NEED_A_NUMBER:
+            continue
         k = (n.kind, n.destination, n.channel_id)
         if k in seen:
             continue

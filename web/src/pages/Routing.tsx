@@ -128,7 +128,7 @@ export function Routing() {
             <div className="scope-grid">
               <label className="check"><input type="checkbox" checked={draft.integration_ids === null}
                 onChange={(e) => setDraft({ ...draft, integration_ids: e.target.checked ? null : [] })} /> Any</label>
-              {draft.integration_ids !== null && (integrations.data ?? []).map((i) => (
+              {draft.integration_ids !== null && (integrations.data ?? []).filter((i) => i.kind !== "messages").map((i) => (
                 <label key={i.id} className="check"><input type="checkbox" checked={draft.integration_ids!.includes(i.id)}
                   onChange={(e) => setDraft({ ...draft, integration_ids: e.target.checked
                     ? [...draft.integration_ids!, i.id] : draft.integration_ids!.filter((x) => x !== i.id) })} /> {i.name}</label>

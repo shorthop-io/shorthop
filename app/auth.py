@@ -42,13 +42,14 @@ SCOPES = {
     "alerts:write": "Acknowledge, resolve and annotate alerts; create and expire silences",
     "oncall:read": "Read teams, schedules and who is on call",
     "oncall:write": "Change schedules (overrides, taking a shift)",
+    "status:publish": "Post updates on the public status page",
     "config:write": "Integrations, routes, escalation policies, teams",
     "admin": "Users, tokens of other users, audit log — and everything above",
 }
 
 ROLES: dict[str, list[str]] = {
     "viewer": ["alerts:read", "oncall:read"],
-    "responder": ["alerts:read", "alerts:write", "oncall:read", "oncall:write"],
+    "responder": ["alerts:read", "alerts:write", "oncall:read", "oncall:write", "status:publish"],
     "admin": ["admin"],
 }
 

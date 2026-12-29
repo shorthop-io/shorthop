@@ -545,3 +545,96 @@ def test_ping_says_what_is_missing(client, setup, fake):
     client.post("/api/v1/teams", headers=bearer(setup["tok"]), json={"slug": "techops", "name": "TechOps"})
     assert "has no escalation policy" in _cmd("ping techops disk full")["text"]
     assert _incidents() == []
+
+
+def _second_policy(client, setup, **more):
+    """The team owns both: the fixture's policy only pages it through a route."""
+    p = setup["policy"]
+    client.put(f"/api/v1/escalation-policies/{p['id']}", headers=bearer(setup["tok"]), json={
+        "name": p["name"], "team_id": setup["team"]["id"], "steps": p["steps"], "repeat": p["repeat"]})
+    r = client.post("/api/v1/escalation-policies", headers=bearer(setup["tok"]), json={
+        "name": "platform quiet", "team_id": setup["team"]["id"],
+        "steps": [{"delay_minutes": 0, "targets": [{"type": "user", "id": setup["bob"].id}]}], **more})
+    assert r.status_code == 201, r.json
+    return r.json
+
+
+def _choose(button, monkeypatch, user="U0ANN"):
+    """Click a button of the "which policy?" message; returns what the person is told."""
+    told = []
+    monkeypatch.setattr(slack, "respond", lambda url, text: told.append(text) or True)
+    slack.handle_block_action({"type": "block_actions", "team": {"id": TEAM}, "user": {"id": user},
+                               "channel": {"id": "C0WAR", "name": "war-room"},
+                               "response_url": "https://hooks.slack.com/actions/x",
+                               "actions": [{"action_id": button["action_id"], "value": button["value"]}]})
+    return told[0]
+
+
+def test_ping_offers_the_policies_and_a_click_pages_once(client, setup, fake, monkeypatch):
+    fake.users["U0ANN"] = {"email": "ann@example.com"}
+    quiet = _second_policy(client, setup)
+    out = _cmd('ping platform P2 the "payments" db is read-only')
+    assert out["text"].startswith("*Nobody is paged yet.*") and _incidents() == []
+    buttons = out["blocks"][1]["elements"]
+    assert sorted(b["text"]["text"] for b in buttons) == sorted([setup["policy"]["name"], "platform quiet"])
+    assert len({b["action_id"] for b in buttons}) == 2
+    chosen = next(b for b in buttons if b["text"]["text"] == "platform quiet")
+    other = next(b for b in buttons if b is not chosen)
+
+    assert _choose(chosen, monkeypatch).startswith(":sos: Paging *Platform* now (P2)")
+    (inc,) = _incidents()
+    assert inc.escalation_policy_id == quiet["id"]
+    assert inc.title == 'Platform: the "payments" db is read-only' and inc.level == "P2"
+    # A second click, on either button, opens nothing and does not claim to page.
+    for b in (chosen, other):
+        told = _choose(b, monkeypatch)
+        assert "already asked" in told and "Paging" not in told
+    assert len(_incidents()) == 1
+
+
+def test_a_viewer_cannot_page_with_the_button(client, setup, fake, monkeypatch):
+    fake.users["U0ANN"] = {"email": "ann@example.com"}
+    fake.users["U0VIC"] = {"email": "vic@example.com"}
+    make_user("vic@example.com", role="viewer")
+    _second_policy(client, setup)
+    button = _cmd("ping platform help")["blocks"][1]["elements"][0]
+    assert ":no_entry:" in _choose(button, monkeypatch, user="U0VIC") and _incidents() == []
+
+
+def test_a_very_long_ping_still_fits_in_the_buttons(client, setup, fake, monkeypatch):
+    fake.users["U0ANN"] = {"email": "ann@example.com"}
+    _second_policy(client, setup)
+    button = _cmd("ping platform " + 'say "hi" ' * 500)["blocks"][1]["elements"][0]
+    assert len(button["value"]) <= 2000
+    assert _choose(button, monkeypatch).startswith(":sos:")
+
+
+def test_respond_only_ever_calls_slack(monkeypatch):
+    from slack_sdk.webhook import WebhookClient
+    monkeypatch.setattr(WebhookClient, "send", lambda *a, **k: pytest.fail("called"))
+    assert slack.respond("https://evil.example/hooks.slack.com/", "x") is False
+
+
+def test_the_default_policy_is_used_without_asking(client, setup, fake):
+    fake.users["U0ANN"] = {"email": "ann@example.com"}
+    h = bearer(setup["tok"])
+    quiet = _second_policy(client, setup, is_default=True)
+    assert _cmd("ping platform help")["text"].startswith(":sos:")
+    assert _incidents()[0].escalation_policy_id == quiet["id"]
+
+    def listed():
+        return {p["name"]: p["is_default"] for p in client.get("/api/v1/escalation-policies", headers=h).json}
+
+    def put(p, **change):
+        body = {k: p[k] for k in ("name", "team_id", "steps", "repeat")} | change
+        return client.put(f"/api/v1/escalation-policies/{p['id']}", headers=h, json=body)
+    # Another one takes over: never two.
+    assert put(setup["policy"], team_id=setup["team"]["id"], is_default=True).json["is_default"] is True
+    assert listed() == {setup["policy"]["name"]: True, "platform quiet": False}
+    # An edit that does not mention it leaves it; moving to another team drops it.
+    p = {**setup["policy"], "team_id": setup["team"]["id"]}
+    assert put(p, repeat=1).json["is_default"] is True
+    other = client.post("/api/v1/teams", headers=h, json={"slug": "dba", "name": "DBA"}).json
+    assert put(p, team_id=other["id"]).json["is_default"] is False
+    # Without a team there is nothing to be the default of.
+    assert put(p, team_id=None, is_default=True).status_code == 422

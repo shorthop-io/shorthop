@@ -32,10 +32,12 @@ action leaves Slack alone), and `refresh_dirty()` claims them with SKIP LOCKED �
 replicas never post the same thread reply twice.
 """
 import datetime as dt
+import json
 import logging
 import re
 import threading
 import time
+import uuid
 
 from prometheus_client import Counter, Gauge
 from sqlalchemy import select
@@ -107,18 +109,41 @@ def api(method: str, **params) -> dict:
             resp = client.api_call(method, http_verb="GET", params=params)
         else:
             resp = client.api_call(method, json=params)
-    except SlackApiError as e:
+    except (SlackApiError, SlackClientError, OSError) as e:
+        raise _error(e) from None
+    return dict(resp.data) if hasattr(resp, "data") else dict(resp)
+
+
+def _error(e: Exception) -> SlackError:
+    from slack_sdk.errors import SlackApiError
+
+    if isinstance(e, SlackApiError):
         code = (e.response.get("error") if e.response is not None else "") or "error"
         needed = e.response.get("needed") if e.response is not None else None
         msg = _ERRORS.get(code, code)
         if code == "missing_scope" and needed:
             msg += f" (needs {needed})"
-        raise SlackError(msg) from None
-    except SlackClientError as e:
-        raise SlackError(f"could not reach Slack ({type(e).__name__})") from None
-    except OSError as e:
-        raise SlackError(f"could not reach Slack ({type(e).__name__})") from None
-    return dict(resp.data) if hasattr(resp, "data") else dict(resp)
+        return SlackError(msg)
+    return SlackError(f"could not reach Slack ({type(e).__name__})")
+
+
+def upload(conversation: str, thread_ts: str | None, files: list[tuple[str, bytes]]) -> None:
+    """Upload files (name, bytes) into a conversation, in a thread when `thread_ts` is given —
+    Slack's three-step external upload, done by the SDK. Needs the files:write scope. A seam:
+    the tests replace it."""
+    from slack_sdk import WebClient
+    from slack_sdk.errors import SlackApiError, SlackClientError
+
+    token = st.slack().bot_token
+    if not token:
+        raise SlackError("Slack is not set up (Settings → Slack: bot token)")
+    client = WebClient(token=token, timeout=TIMEOUT)
+    try:
+        client.files_upload_v2(
+            channel=conversation, thread_ts=thread_ts, request_file_info=False,
+            file_uploads=[{"content": data, "filename": name, "title": name} for name, data in files])
+    except (SlackApiError, SlackClientError, OSError) as e:
+        raise _error(e) from None
 
 
 # --- rendering ----------------------------------------------------------------------------
@@ -544,7 +569,7 @@ def _move_modal(inc: Incident) -> dict:
         _input("policy", "Escalation policy",
                _select("v", [_option(p.name + (f" ({team_names[p.team_id]})" if p.team_id in team_names else ""),
                                      p.id) for p in policies], "The team's own"), optional=True,
-               hint="Empty = the team's own policy, when it has exactly one."),
+               hint="Empty = the team's default policy, or its only one."),
         _input("note", "Why", _text("v", multiline=True), optional=True),
         _input("page", "Paging", {"type": "checkboxes", "action_id": "v", "options": [
             _option("Page the new team now (even if acknowledged)", "page")],
@@ -612,6 +637,9 @@ def handle_block_action(payload: dict) -> None:
     aid = action.get("action_id", "")
     if aid == "sh_open":
         return  # a link button; Slack opens the URL
+    if aid.startswith(PING_ACTION):
+        _ping_chosen(payload, action.get("value") or "")
+        return
     value = action.get("value") or (action.get("selected_option") or {}).get("value") or ""
     try:
         if aid == "sh_level":
@@ -832,16 +860,106 @@ def _ping(user: User, args: list[str], payload: dict) -> dict:
         return reply(f"Say what you need: `{cfg.SLACK_COMMAND} ping {team.slug} the database is down`")
     channel = payload.get("channel_id")
     where = f"Slack #{payload['channel_name']}" if payload.get("channel_name") else "Slack"
-    inc = incidents.page_team(team.id, user.email, message, level=level, via=where)
-    record(user.email, "incident.ping", target=inc.id, detail=f"{team.slug}: {message[:200]} (via Slack)")
-    ACTIONS.labels("cmd_ping", "ok").inc()
-    posted = _post_live(inc, channel)
+    try:
+        return reply(_page_team(user, team, message, level, None, where, channel))
+    except alert_ops.PolicyChoice as e:
+        return _ask_policy(team, message, level, e.policies)
+
+
+def _page_team(user: User, team: Team, message: str, level: str | None, policy_id: str | None,
+               where: str, channel: str | None, request: str | None = None) -> str:
+    """Page the team; returns what to tell the person who asked."""
+    started = now()
+    inc = incidents.page_team(team.id, user.email, message, level=level, policy_id=policy_id,
+                              via=where, request=request)
     url = _url(inc)
     name = f"#{inc.number}"
     link = f"<{url}|{name}>" if url else name
-    return reply(f":sos: Paging *{_esc(team.name)}* now ({inc.level}) — incident {link}."
-                 + ("" if posted else " (Could not post it in this channel — invite the app here "
-                    "to follow it in the channel.)"))
+    if aware(inc.opened_at) < started:
+        # The same request again (a second click). Never say "paging now" when nobody is.
+        return (f"You already asked: incident {link} is {inc.status}. Nobody was paged again — "
+                f"send a new `{cfg.SLACK_COMMAND} ping` if you need them again.")
+    record(user.email, "incident.ping", target=inc.id, detail=f"{team.slug}: {message[:200]} (via Slack)")
+    ACTIONS.labels("cmd_ping", "ok").inc()
+    posted = _post_live(inc, channel)
+    return (f":sos: Paging *{_esc(team.name)}* now ({inc.level}) — incident {link}."
+            + ("" if posted else " (Could not post it in this channel — invite the app here "
+               "to follow it in the channel.)"))
+
+
+PING_ACTION = "sh_ping:"     # + the policy's id: Slack wants every button's action_id unique
+_MAX_VALUE = 2000            # Slack's limit for a button's value
+_MAX_CHOICES = 25            # … and for the buttons in one row
+
+
+def _ask_policy(team: Team, message: str, level: str | None, policies: list) -> dict:
+    """The team has several policies and no default: one button for each. The whole request
+    travels in the button, so nothing is stored until somebody is really paged."""
+    request = uuid.uuid4().hex[:12]
+
+    def value(policy_id: str) -> str:
+        # A very long message is cut to fit: help half described beats help refused.
+        text = message
+        while True:
+            v = json.dumps({"t": team.id, "p": policy_id, "l": level, "r": request, "m": text},
+                           ensure_ascii=False)
+            if len(v) <= _MAX_VALUE:
+                return v
+            text = text[:-100]
+
+    ask = f"*Nobody is paged yet.* Which of {_esc(team.name)}'s policies should page them?"
+    return {"response_type": "ephemeral", "text": ask, "blocks": [
+        {"type": "section", "text": {"type": "mrkdwn", "text": ask}},
+        {"type": "actions", "elements": [
+            {"type": "button", "action_id": PING_ACTION + p.id, "value": value(p.id),
+             "text": {"type": "plain_text", "text": p.name[:75]}} for p in policies[:_MAX_CHOICES]]},
+        {"type": "context", "elements": [{"type": "mrkdwn", "text":
+            "Make one of them the team's default (Shorthop → Escalation) and this is not asked again."}]},
+    ]}
+
+
+def respond(url: str, text: str) -> bool:
+    """Replace the message that was clicked, through Slack's one-time address for it. Works in
+    a channel the app was never invited to, where chat.postEphemeral is refused. A seam: the
+    tests replace it."""
+    from slack_sdk.webhook import WebhookClient
+
+    if not url.startswith("https://hooks.slack.com/"):
+        return False
+    try:
+        return WebhookClient(url, timeout=10).send(
+            text=text[:MAX_TEXT], response_type="ephemeral", replace_original=True).status_code == 200
+    except Exception as e:  # noqa: BLE001
+        # OX Agent: [python-sensitive-data-protection] logs only the error's kind: the one-time URL lets anyone who has it post
+        logger.info("slack: could not answer a click: %s", type(e).__name__)
+        return False
+
+
+def _ping_chosen(payload: dict, value: str) -> None:
+    """A click on one of _ask_policy's buttons."""
+    def answer(text: str) -> None:
+        if not respond(payload.get("response_url") or "", text):
+            _ephemeral(payload, text)
+    try:
+        user = _who(payload)
+        _need(user, "alerts:write")
+        ask = json.loads(value)
+        team = SessionLocal.get(Team, ask["t"])
+        if team is None:
+            raise LookupError("that team does not exist any more")
+        channel = payload.get("channel") or {}
+        where = f"Slack #{channel['name']}" if channel.get("name") else "Slack"
+        answer(_page_team(user, team, ask["m"], ask["l"], ask["p"], where,
+                                       channel.get("id"), request=ask["r"]))
+    except NotAllowed as e:
+        ACTIONS.labels("cmd_ping", "refused").inc()
+        answer(f":no_entry: {e}")
+    except (alert_ops.AlertError, LookupError) as e:
+        ACTIONS.labels("cmd_ping", "error").inc()
+        answer(f":warning: {e}")
+    except SlackError as e:
+        ACTIONS.labels("cmd_ping", "error").inc()
+        answer(f":warning: Slack: {e}")
 
 
 def handle_command(payload: dict) -> dict:
@@ -1072,7 +1190,8 @@ def start() -> None:
 def manifest(name: str = "Shorthop") -> dict:
     """Paste into api.slack.com/apps → Create New App → From a manifest. Socket Mode, so no
     URLs. Scopes: post and update messages (and in public channels without being invited),
-    DM people, read users' emails to know who clicked, list channels for the picker."""
+    DM people, read users' emails to know who clicked, list channels for the picker, upload a
+    message's attachments (files:write, M6)."""
     return {
         "display_information": {"name": name, "description": "Alerts and on-call — act on incidents from Slack",
                                 "background_color": "#0f172a"},
@@ -1083,7 +1202,7 @@ def manifest(name: str = "Shorthop") -> dict:
         },
         "oauth_config": {"scopes": {"bot": [
             "chat:write", "chat:write.public", "commands", "im:write", "users:read",
-            "users:read.email", "channels:read", "groups:read"]}},
+            "users:read.email", "channels:read", "groups:read", "files:write"]}},
         "settings": {"interactivity": {"is_enabled": True}, "org_deploy_enabled": False,
                      "socket_mode_enabled": True, "token_rotation_enabled": False},
     }
