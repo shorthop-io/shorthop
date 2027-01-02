@@ -24,6 +24,7 @@ import logging
 import re
 import threading
 import time
+import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from xml.sax.saxutils import escape
@@ -34,8 +35,10 @@ import requests
 from sqlalchemy import select
 
 from . import config as cfg
+from . import i18n
 from .db import SessionLocal
 from .models import PhoneProvider
+from .i18n import said, text
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +55,12 @@ E164 = re.compile(r"^\+[1-9][0-9]{7,14}$")
 TEXT_SENDER = re.compile(r"^[A-Za-z][A-Za-z0-9]{0,10}$")
 # Any of these turns a whole text into 70-character parts instead of 160.
 _PLAIN = str.maketrans({"—": "-", "–": "-", "…": "...", "·": "-", "’": "'", "‘": "'", "“": '"',
-                        "”": '"', "\u00a0": " ", "→": ">"})
+                        "”": '"', "\u00a0": " ", "\u202f": " ", "→": ">"})
+# GSM 03.38, basic and extension table: a text of only these is sent 160 characters to a part.
+_GSM = frozenset("@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !\"#¤%&'()*+,-./0123456789:;<=>?¡ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                 "ÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà^{}\\[~]|€")
+# What losing an accent does not do.
+_UNACCENTED = str.maketrans({"œ": "oe", "Œ": "OE", "«": '"', "»": '"', "`": "'"})
 
 
 class PhoneError(Exception):
@@ -78,12 +86,12 @@ def number_problem(number: str) -> str | None:
     try:
         why = phonenumbers.is_possible_number_with_reason(phonenumbers.parse(number))
     except phonenumbers.NumberParseException:
-        return "its country code does not exist"
+        return text("its country code does not exist")
     R = phonenumbers.ValidationResult
     if why in (R.IS_POSSIBLE, R.IS_POSSIBLE_LOCAL_ONLY):
         return None
-    return {R.TOO_LONG: "it has too many digits for its country", R.TOO_SHORT: "it has too few digits for its country",
-            R.INVALID_COUNTRY_CODE: "its country code does not exist"}.get(why, "it has the wrong number of digits for its country")
+    return {R.TOO_LONG: text("it has too many digits for its country"), R.TOO_SHORT: text("it has too few digits for its country"),
+            R.INVALID_COUNTRY_CODE: text("its country code does not exist")}.get(why, text("it has the wrong number of digits for its country"))
 
 
 @dataclass
@@ -141,6 +149,21 @@ def plain(text: str) -> str:
     return " ".join(text.translate(_PLAIN).split())
 
 
+def is_gsm(text: str) -> bool:
+    return _GSM.issuperset(text)
+
+
+def cheap(text: str) -> str:
+    """Letters the basic SMS alphabet lacks (ê, ç, ô) without their accent, when that is all it takes:
+    one of them makes the whole text more than twice the price. Greek or Polish stays as written."""
+    if is_gsm(text):
+        return text
+    out = "".join(c if c in _GSM else "".join(
+        x for x in unicodedata.normalize("NFD", c) if not unicodedata.combining(x))
+        for c in text.translate(_UNACCENTED))
+    return out if is_gsm(out) else text
+
+
 def _cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 3].rstrip() + "..."
 
@@ -148,7 +171,7 @@ def _cut(text: str, limit: int) -> str:
 def sms_text(title: str, body: str, url: str = "") -> str:
     """The link is kept whole: it is what the text is cut to make room for."""
     tail = f" {url}" if url and len(url) < 150 else ""
-    return _cut(plain(f"{title}. {body}" if body else title), SMS_MAX - len(tail)) + tail
+    return _cut(cheap(plain(f"{title}. {body}" if body else title)), SMS_MAX - len(tail)) + tail
 
 
 # --- talking to a provider ----------------------------------------------------------------------
@@ -159,7 +182,7 @@ def _request(a: Account, url: str, to: str, **kw) -> dict:
     try:
         r = requests.post(url, timeout=TIMEOUT, allow_redirects=False, **kw)
     except requests.RequestException as e:
-        raise PhoneError(f"could not reach {name} ({type(e).__name__})") from None
+        raise PhoneError(text("could not reach {name} ({kind})", name=name, kind=type(e).__name__)) from None
     try:
         answer = r.json()
     except ValueError:
@@ -170,14 +193,17 @@ def _request(a: Account, url: str, to: str, **kw) -> dict:
     if r.status_code in (401, 403) and "credit" not in r.text.lower():
         # Only the message of a JSON answer: it is what tells a wrong key from a wrong number.
         said = answer.get("message")
-        why = "it refused the username, password or number" + (
-            f" ({_hide(a, said, to)})" if isinstance(said, str) and said.strip() else "")
-        why += KINDS[a.kind].region_hint(answer) if a.kind == "twilio" else ""
+        why = text("it refused the username, password or number")
+        if isinstance(said, str) and said.strip():
+            why = text("{why} ({said})", why=why, said=_hide(a, said, to))
+        if a.kind == "twilio" and KINDS[a.kind].wrong_region(answer):
+            why = text("{why}. A key works only in the region it was made in: check Region", why=why)
     else:
         err = answer.get("error")
         why = _hide(a, answer.get("message") or (err.get("message") if isinstance(err, dict) else None)
                     or r.text, to)
-    raise PhoneError(f"{name} answered HTTP {r.status_code}{': ' + why if why else ''}",
+    raise PhoneError(text("{name} answered HTTP {code}: {why}", name=name, code=r.status_code, why=why) if why
+                     else text("{name} answered HTTP {code}", name=name, code=r.status_code),
                      final=400 <= r.status_code < 500 and r.status_code not in (408, 429))
 
 
@@ -194,9 +220,9 @@ def _hide(a: Account, said, to: str) -> str:
     return " ".join(said.split())[:160]
 
 
-def _aloud(text: str) -> str:
+def _aloud(text: str, lang: str = "en") -> str:
     """What a voice reads. Markup characters go: a provider may take them for its own tags."""
-    return _cut(plain(text.replace("&", " and ").replace("<", " ").replace(">", " ")), SPOKEN_MAX)
+    return _cut(plain(text.replace("&", f" {i18n.tr(lang, 'and##spoken')} ").replace("<", " ").replace(">", " ")), SPOKEN_MAX)
 
 
 @dataclass(frozen=True)
@@ -212,29 +238,29 @@ class Field:
     placeholder: str = ""
 
 
-SMS_FROM = Field("sms_from", "Texts come from", "Your number with its country code, or a name of at most 11 "
-                 "letters and digits where the country allows it. Empty = no texts.", "sender", placeholder="Shorthop")
-VOICE_FROM = Field("voice_from", "Calls come from", "A number your provider lets you call from. Empty = no calls.",
+SMS_FROM = Field("sms_from", text("Texts come from"), text("Your number with its country code, or a name of at most 11 "
+                 "letters and digits where the country allows it. Empty = no texts."), "sender", placeholder="Shorthop")
+VOICE_FROM = Field("voice_from", text("Calls come from"), text("A number your provider lets you call from. Empty = no calls."),
                    "number", placeholder="+46 70 123 45 67")
 
 
 class Generic:
     """Any other service: a JSON request to a URL of yours, for texts and for calls."""
     label = "Generic"
-    about = ("Any other provider, or a service of your own: Shorthop sends the number and the text to your URL as "
-             "JSON. Any 2xx answer means it was taken.")
+    about = (text("Any other provider, or a service of your own: Shorthop sends the number and the text to your URL as "
+             "JSON. Any 2xx answer means it was taken."))
     fields = (
-        Field("sms_url", "URL for texts", "Empty = no texts.", "url", placeholder="https://api.example.com/sms"),
-        Field("sms_body", "Body for texts", "JSON with placeholders inside quotes: {{to}} {{to_digits}} (without +) "
-              "{{from}} {{text}} {{title}} {{body}} {{url}}. Empty = Shorthop's own JSON with all of them.",
+        Field("sms_url", text("URL for texts"), text("Empty = no texts."), "url", placeholder="https://api.example.com/sms"),
+        Field("sms_body", text("Body for texts"), text("JSON with placeholders inside quotes: {{to}} {{to_digits}} (without +) "
+              "{{from}} {{text}} {{title}} {{body}} {{url}} {{language}} (en, fr, it, es, de, pt). Empty = Shorthop's own JSON with all of them."),
               "template", placeholder='{"to": "{{to}}", "message": "{{text}}"}'),
-        Field("call_url", "URL for calls", "Empty = no calls.", "url", placeholder="https://api.example.com/calls"),
-        Field("call_body", "Body for calls", "The same placeholders; {{text}} is what to say.", "template",
+        Field("call_url", text("URL for calls"), text("Empty = no calls."), "url", placeholder="https://api.example.com/calls"),
+        Field("call_body", text("Body for calls"), text("The same placeholders; {{text}} is what to say."), "template",
               placeholder='{"to": "{{to}}", "say": "{{text}}"}'),
-        Field("headers", "Headers", "One per line, e.g. your API key.", "headers", secret=True,
+        Field("headers", text("Headers"), text("One per line, e.g. your API key."), "headers", secret=True,
               placeholder="Authorization: Bearer …"),
-        Field("sms_from", "Texts come from", "Sent as {{from}}.", "sender", placeholder="Shorthop"),
-        Field("voice_from", "Calls come from", "Sent as {{from}}.", "number", placeholder="+46 70 123 45 67"),
+        Field("sms_from", text("Texts come from"), text("Sent as {{from}}."), "sender", placeholder="Shorthop"),
+        Field("voice_from", text("Calls come from"), text("Sent as {{from}}."), "number", placeholder="+46 70 123 45 67"),
     )
     needs = {"sms": ("sms_url",), "voice": ("call_url",)}
 
@@ -242,7 +268,7 @@ class Generic:
         self._post(a, "sms", a.get("sms_url"), a.get("sms_body"), a.get("sms_from"), to, text, parts)
 
     def call(self, a, to, text, parts):
-        self._post(a, "call", a.get("call_url"), a.get("call_body"), a.get("voice_from"), to, _aloud(text), parts)
+        self._post(a, "call", a.get("call_url"), a.get("call_body"), a.get("voice_from"), to, _aloud(text, parts["language"]), parts)
 
     def _post(self, a, kind, url, template, sender, to, text, parts):
         from .delivery import webhook_destination_error
@@ -258,20 +284,20 @@ class Generic:
 
 
 _PLACEHOLDER = re.compile(r"\{\{\s*([a-z_]+)\s*\}\}")
-TEMPLATE_KEYS = ("type", "to", "to_digits", "from", "text", "title", "body", "url")
+TEMPLATE_KEYS = ("type", "to", "to_digits", "from", "text", "title", "body", "url", "language")
 
 
 def render(template: str, values: dict) -> str:
     """Fill a JSON template. Values are escaped for a JSON string. ValueError = not usable."""
     def sub(m):
         if m.group(1) not in TEMPLATE_KEYS:
-            raise ValueError(f"unknown placeholder {{{{{m.group(1)}}}}}")
+            raise ValueError(text("unknown placeholder {{{{{value}}}}}", value=m.group(1)))
         return json.dumps(str(values.get(m.group(1)) or ""))[1:-1]
     out = _PLACEHOLDER.sub(sub, template)
     try:
         json.loads(out)
     except ValueError:
-        raise ValueError("does not become valid JSON; placeholders belong inside quotes") from None
+        raise ValueError(text("does not become valid JSON; placeholders belong inside quotes")) from None
     return out
 
 
@@ -281,22 +307,22 @@ def parse_headers(text: str) -> dict[str, str]:
     for line in filter(None, (x.strip() for x in (text or "").splitlines())):
         name, sep, value = (x.strip() for x in line.partition(":"))
         if not sep or not re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_`|~-]{1,100}", name) or not value.isprintable():
-            raise ValueError("one header per line, as Name: value")
+            raise ValueError(i18n.text("one header per line, as Name: value"))
         if name.lower() in ("host", "content-length", "content-type"):
-            raise ValueError(f"{name} is set by Shorthop")
+            raise ValueError(i18n.text("{name} is set by Shorthop", name=name))
         out[name] = value
     return out
 
 
 class Twilio:
     label = "Twilio"
-    about = "Texts, and calls that read the incident aloud. Worldwide."
+    about = text("Texts, and calls that read the incident aloud. Worldwide.")
     fields = (
-        Field("user", "API key SID", "SK…, or the account SID (AC…) with its auth token.", "word", required=True),
-        Field("secret", "API key secret", check="word", secret=True, required=True),
-        Field("account", "Account SID", "AC… Needed with an API key.", "twilio_account"),
-        Field("region", "Region", "Where the API key or auth token was made: a key works only in its own region. "
-              "us1 = United States, ie1 = Ireland, au1 = Australia (calls only).", "choice",
+        Field("user", text("API key SID"), text("SK…, or the account SID (AC…) with its auth token."), "word", required=True),
+        Field("secret", text("API key secret"), check="word", secret=True, required=True),
+        Field("account", text("Account SID"), text("AC… Needed with an API key."), "twilio_account"),
+        Field("region", text("Region"), text("Where the API key or auth token was made: a key works only in its own region. "
+              "us1 = United States, ie1 = Ireland, au1 = Australia (calls only)."), "choice",
               options=("us1", "ie1", "au1")),
         SMS_FROM, VOICE_FROM,
     )
@@ -305,17 +331,20 @@ class Twilio:
     HOSTS = {"us1": "api.twilio.com", "ie1": "api.dublin.ie1.twilio.com", "au1": "api.sydney.au1.twilio.com"}
 
     @staticmethod
-    def region_hint(answer):
+    def wrong_region(answer) -> bool:
         """Only when the key itself was refused: a 401 also means, say, an identity check not done."""
         said = str(answer.get("message") or "").lower()
-        if answer.get("code") == 70051 or said.startswith("authenticat"):
-            return ". A key works only in the region it was made in: check Region"
-        return ""
+        return answer.get("code") == 70051 or said.startswith("authenticat")
+
+    # Twilio reads any text with the voice it is given, so each language names one. English names none:
+    # the voice chosen in the Twilio console. Docs read 2026-12-31.
+    VOICES = {"fr": ("fr-FR", "Polly.Mathieu"), "it": ("it-IT", "Polly.Giorgio"), "es": ("es-ES", "Polly.Enrique"),
+              "de": ("de-DE", "Polly.Hans"), "pt": ("pt-BR", "Polly.Ricardo")}
 
     def _url(self, a, what):
         sid = a.get("account") or a.get("user")     # an auth token signs in as the account itself
         if not re.fullmatch(r"AC[0-9a-f]{32}", sid):
-            raise PhoneError("the Twilio account SID is missing (AC…)", final=True)
+            raise PhoneError(text("the Twilio account SID is missing (AC…)"), final=True)
         host = self.HOSTS[a.get("region") or "us1"]     # none saved = from before there was a choice
         return f"https://{host}/2010-04-01/Accounts/{sid}/{what}.json"
 
@@ -324,43 +353,51 @@ class Twilio:
                  data={"From": a.get("sms_from"), "To": to, "Body": text})
 
     def call(self, a, to, text, parts):
+        locale, voice = self.VOICES.get(parts["language"], ("", ""))
+        who = f' voice="{voice}" language="{locale}"' if voice else ""
         _request(a, self._url(a, "Calls"), to, auth=(a.get("user"), a.get("secret")),
                  data={"From": a.get("voice_from"), "To": to, "Timeout": RING_SECONDS,
-                       "Twiml": f'<Response><Pause length="1"/><Say loop="3">{escape(_cut(plain(text), SPOKEN_MAX))}</Say></Response>'})
+                       "Twiml": f'<Response><Pause length="1"/><Say{who} loop="3">{escape(_cut(plain(text), SPOKEN_MAX))}</Say></Response>'})
 
 
 class Vonage:
     """Texts use the API key; calls are signed by an application's private key (a JWT), because the
     Voice API refuses key and secret. Docs read 2026-12-28."""
     label = "Vonage"
-    about = ("Texts, and calls that read the incident aloud. Worldwide. Calls need an application with Voice switched "
-             "on (Vonage dashboard → Applications), its private key, and your number linked to it.")
+    about = (text("Texts, and calls that read the incident aloud. Worldwide. Calls need an application with Voice switched "
+             "on (Vonage dashboard → Applications), its private key, and your number linked to it."))
     fields = (
-        Field("api_key", "API key", "For texts.", "word"),
-        Field("api_secret", "API secret", "For texts.", "word", secret=True),
-        Field("application_id", "Application ID", "For calls.", "uuid"),
-        Field("private_key", "Application private key", "For calls: the whole private.key file.", "rsa_key", secret=True,
+        Field("api_key", text("API key"), text("For texts."), "word"),
+        Field("api_secret", text("API secret"), text("For texts."), "word", secret=True),
+        Field("application_id", text("Application ID"), text("For calls."), "uuid"),
+        Field("private_key", text("Application private key"), text("For calls: the whole private.key file."), "rsa_key", secret=True,
               placeholder="-----BEGIN PRIVATE KEY-----"),
         SMS_FROM, VOICE_FROM,
     )
     needs = {"sms": ("api_key", "api_secret", "sms_from"), "voice": ("application_id", "private_key", "voice_from")}
     # Throttled, their own error, too many connections: worth another try. The rest are not.
     RETRY = {"1", "5", "10"}
+    # None given = American English. Docs read 2026-12-31.
+    LOCALES = {"fr": "fr-FR", "it": "it-IT", "es": "es-ES", "de": "de-DE", "pt": "pt-BR"}
 
     def sms(self, a, to, text, parts):
         r = _request(a, "https://rest.nexmo.com/sms/json", to, auth=(a.get("api_key"), a.get("api_secret")),
                      data={"from": a.get("sms_from").lstrip("+"), "to": to[1:], "text": text,
-                           "type": "text" if text.isascii() else "unicode"})
+                           "type": "text" if is_gsm(text) else "unicode"})
         # ⚠️ HTTP 200 even when it refuses: the verdict is in each message's status.
         messages = r.get("messages")
         first = messages[0] if isinstance(messages, list) and messages and isinstance(messages[0], dict) else {}
         status = str(first.get("status", ""))
         if status != "0":
             why = _hide(a, first.get("error-text"), to)
-            raise PhoneError(f"Vonage refused the text (status {status or 'missing'}{': ' + why if why else ''})",
+            why = f"{status or '?'}{': ' + why if why else ''}"
+            raise PhoneError(i18n.text("Vonage refused the text (status {why})", why=why),
                              final=bool(status) and status not in self.RETRY)
 
     def call(self, a, to, text, parts):
+        talk = {"action": "talk", "text": _aloud(text, parts["language"]), "loop": 3}
+        if parts["language"] in self.LOCALES:
+            talk["language"] = self.LOCALES[parts["language"]]
         t = int(time.time())
         token = jwt.encode({"application_id": a.get("application_id"), "iat": t, "exp": t + 300,
                             "jti": str(uuid.uuid4())}, a.get("private_key"), algorithm="RS256")
@@ -368,27 +405,31 @@ class Vonage:
             "to": [{"type": "phone", "number": to[1:]}],
             "from": {"type": "phone", "number": a.get("voice_from").lstrip("+")},
             "ringing_timer": RING_SECONDS,
-            "ncco": [{"action": "talk", "text": _aloud(text), "loop": 3}]})
+            "ncco": [talk]})
 
 
 class Sinch:
     """One project key for both. Texts go through the Conversation API: the older SMS API has not
     been sold since April 2026. Docs read 2026-12-28."""
     label = "Sinch"
-    about = ("Texts, and calls that read the incident aloud. Worldwide. Uses an access key of your Sinch project; "
-             "texts also need a Conversation API app with the SMS channel.")
+    about = (text("Texts, and calls that read the incident aloud. Worldwide. Uses an access key of your Sinch project; "
+             "texts also need a Conversation API app with the SMS channel."))
     fields = (
-        Field("project_id", "Project ID", check="word", required=True),
-        Field("key_id", "Access key ID", check="word", required=True),
-        Field("key_secret", "Access key secret", check="word", secret=True, required=True),
-        Field("region", "Region", "Where your Conversation app was made.", "choice", required=True,
+        Field("project_id", text("Project ID"), check="word", required=True),
+        Field("key_id", text("Access key ID"), check="word", required=True),
+        Field("key_secret", text("Access key secret"), check="word", secret=True, required=True),
+        Field("region", text("Region"), text("Where your Conversation app was made."), "choice", required=True,
               options=("eu", "us", "br")),
-        Field("app_id", "Conversation app ID", "For texts.", "word"),
+        Field("app_id", text("Conversation app ID"), text("For texts."), "word"),
         SMS_FROM, VOICE_FROM,
-        Field("voice", "Voice", "Who reads the incident aloud. Empty = Emma.", "word", placeholder="Emma"),
+        Field("voice", text("Voice"), text("Who reads the incident aloud in English. Empty = Emma. Other languages have "
+              "a voice of their own."), "word", placeholder="Emma"),
     )
     _KEY = ("project_id", "key_id", "key_secret", "region")
     needs = {"sms": (*_KEY, "app_id", "sms_from"), "voice": (*_KEY, "voice_from")}
+
+    # Standard voices, with no dearer kind of the same name. Docs read 2026-12-31.
+    VOICES = {"fr": "Celine", "it": "Carla", "es": "Conchita", "de": "Marlene", "pt": "Ricardo"}
 
     def __init__(self):
         self._tokens: dict[str, tuple[str, float]] = {}
@@ -405,7 +446,7 @@ class Sinch:
                      data={"grant_type": "client_credentials"})
         token = str(r.get("access_token") or "")
         if not token:
-            raise PhoneError("Sinch gave no access token")
+            raise PhoneError(text("Sinch gave no access token"))
         with self._lock:
             self._tokens = {key: (token, time.monotonic() + 1800)}      # they last an hour
         return key, token
@@ -426,7 +467,8 @@ class Sinch:
             raise
 
     def call(self, a, to, text, parts):
-        said = _aloud(text)
+        said = _aloud(text, parts["language"])
+        voice = self.VOICES.get(parts["language"]) or a.get("voice") or "Emma"
         _request(a, f"https://{a.get('region')}1.voice.api.sinch.com/v2/projects/{a.get('project_id')}/calls", to,
                  auth=(a.get("key_id"), a.get("key_secret")), json={"commands": [{
                      "command": "dial", "callName": "page",
@@ -435,19 +477,19 @@ class Sinch:
                      "dialTimeoutDurationSeconds": RING_SECONDS, "maxCallDurationSeconds": 180,
                      "events": {"onAnswer": [{
                          "command": "messages", "messagesName": "page",
-                         "messages": [{"type": "SAY", "say": {"text": said, "voiceName": a.get("voice") or "Emma"}}] * 3,
+                         "messages": [{"type": "SAY", "say": {"text": said, "voiceName": voice}}] * 3,
                          "events": {"onFinish": [{"command": "hangup"}]}}]}}]})
 
 
 class Elks46:
     label = "46elks"
-    about = ("Texts, and calls that ring and play a sound. Swedish. It cannot read text aloud, so let a text say "
-             "what happened.")
+    about = (text("Texts, and calls that ring and play a sound. Swedish. It cannot read text aloud, so let a text say "
+             "what happened."))
     fields = (
-        Field("user", "API username", "From your 46elks dashboard.", "word", required=True),
-        Field("secret", "API password", check="word", secret=True, required=True),
+        Field("user", text("API username"), text("From your 46elks dashboard."), "word", required=True),
+        Field("secret", text("API password"), check="word", secret=True, required=True),
         SMS_FROM, VOICE_FROM,
-        Field("sound_url", "Sound to play", "https address of an MP3, WAV or OGG file. Empty = tones.", "sound",
+        Field("sound_url", text("Sound to play"), text("https address of an MP3, WAV or OGG file. Empty = tones."), "sound",
               placeholder="https://example.com/page.mp3"),
     )
     needs = {"sms": ("user", "secret", "sms_from"), "voice": ("user", "secret", "voice_from")}
@@ -458,14 +500,14 @@ class Elks46:
         r = _request(a, f"{self.base}/sms", to, auth=(a.get("user"), a.get("secret")),
                      data={"from": a.get("sms_from"), "to": to, "message": text, "dontlog": "message"})
         if r.get("status") == "failed":
-            raise PhoneError("46elks could not send the text")
+            raise PhoneError(i18n.text("46elks could not send the text"))
 
     def call(self, a, to, text, parts):
         r = _request(a, f"{self.base}/calls", to, auth=(a.get("user"), a.get("secret")),
                      data={"from": a.get("voice_from"), "to": to, "timeout": RING_SECONDS,
                            "voice_start": json.dumps({"play": a.get("sound_url") or TONES})})
         if r.get("state") == "failed":
-            raise PhoneError("46elks could not make the call")
+            raise PhoneError(i18n.text("46elks could not make the call"))
 
 
 # In the order the UI offers them.
@@ -474,44 +516,48 @@ KINDS = {"generic": Generic(), "twilio": Twilio(), "vonage": Vonage(), "sinch": 
 
 # --- sending ------------------------------------------------------------------------------------
 
-def _send_one(a: Account, kind: str, to: str, title: str, body: str, url: str) -> None:
+def _send_one(a: Account, kind: str, to: str, title: str, body: str, url: str, lang: str) -> None:
     if not a.send_content:
-        title, body = "Shorthop: an incident needs your attention", ""
-    parts = {"title": title, "body": body, "url": url}
+        title, body = i18n.tr(lang, "Shorthop: an incident needs your attention"), ""
+    parts = {"title": title, "body": body, "url": url, "language": lang}
     try:
         if kind == "sms":
             KINDS[a.kind].sms(a, to, sms_text(title, body, url), parts)
         else:
-            KINDS[a.kind].call(a, to, f"This is Shorthop. {title}. {body}", parts)
+            KINDS[a.kind].call(a, to, i18n.tr(lang, "This is Shorthop. {title}. {body}", title=title, body=body), parts)
     except PhoneError:
         raise
     except Exception as e:  # noqa: BLE001 — one provider's surprise must not keep the page from the next
         # OX Agent: [python-sensitive-data-protection] only the exception's type: its text may
         # hold the number or a key
         logger.error("phone provider %s: unexpected %s", a.name, type(e).__name__)
-        raise PhoneError(f"unexpected error ({type(e).__name__})") from None
+        raise PhoneError(text("unexpected error ({kind})", kind=type(e).__name__)) from None
 
 
 def send(kind: str, number: str | None, title: str, body: str, url: str = "",
-         only: Account | None = None) -> str:
+         only: Account | None = None, lang: str = "en") -> str:
     """Text (`sms`) or call (`voice`) this number, through the first provider that takes it (or
-    `only` that one). Returns which did, for the delivery log. Raises PhoneError when none did."""
+    `only` that one). `lang` = the language it is written in, for the voice that reads it. Returns which did, for the delivery log. Raises PhoneError when none did."""
     able = [a for a in ([only] if only else accounts()) if can(kind, a)]
     if not able:
-        what = "texting" if kind == "sms" else "calling"
-        raise PhoneError(f"{what} is not set up" + (f" for {only.name}" if only else " (Channels → Texts and calls)"),
-                         final=True)
+        what = text("texting") if kind == "sms" else text("calling##by phone")
+        raise PhoneError(text("{what} is not set up for {name}", what=what, name=only.name) if only
+                         else text("{what} is not set up (Channels → Texts and calls)", what=what), final=True)
     to = e164(number)
     if to is None:
-        raise PhoneError("there is no phone number with a country code (My account → Profile)", final=True)
+        raise PhoneError(text("there is no phone number with a country code (My account → Profile)"), final=True)
     failed: list[tuple[str, PhoneError]] = []
     for a in able:
         try:
-            _send_one(a, kind, to, title, body, url)
+            _send_one(a, kind, to, title, body, url, lang)
         except PhoneError as e:
             failed.append((a.name, e))
             continue
         return a.name + "".join(f" · {name} failed: {e}" for name, e in failed)
     if len(able) == 1:
         raise failed[0][1]
-    raise PhoneError("; ".join(f"{name}: {e}" for name, e in failed), final=all(e.final for _, e in failed))
+    why = failed[0][1]
+    why = text("{name}: {why}", name=failed[0][0], why=said(why))
+    for name, e in failed[1:]:
+        why = text("{first}; {name}: {why}", first=why, name=name, why=said(e))
+    raise PhoneError(why, final=all(e.final for _, e in failed))

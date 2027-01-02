@@ -2,6 +2,14 @@ from marshmallow import EXCLUDE, Schema, fields, validate
 
 from ..alerts import RESOLUTION_CATEGORIES
 from ..auth import ROLES, SCOPES
+from ..i18n import LANGUAGES, of_reader, stored
+
+
+class Said(fields.Str):
+    """A text Shorthop worded and keeps in English, like why a page failed: said in the reader's language."""
+
+    def _serialize(self, value, attr, obj, **kw):
+        return super()._serialize(stored(of_reader(), value), attr, obj, **kw)
 
 
 class _In(Schema):
@@ -210,6 +218,7 @@ class MeSchema(UserSchema):
     via = fields.Str()
     timezone = fields.Str(allow_none=True)
     phone = fields.Str(allow_none=True)
+    language = fields.Str(allow_none=True)
     # The rules in force (the default when none are set) and whether they ARE the default.
     contact_rules = fields.Method("_rules")
     contact_rules_default = fields.Method("_rules_default")
@@ -245,10 +254,11 @@ class MeSchema(UserSchema):
 
 
 class ProfileUpdateSchema(_In):
-    """Your own profile. Omitted keys are left alone; null/"" clears timezone and phone."""
+    """Your own profile. Omitted keys are left alone; null/"" clears timezone, phone and language."""
     name = fields.Str(validate=validate.Length(max=200))
     timezone = fields.Str(allow_none=True, validate=validate.Length(max=64))
     phone = fields.Str(allow_none=True, validate=validate.Length(max=40))
+    language = fields.Str(allow_none=True, validate=validate.OneOf(["", *LANGUAGES]))
 
 
 class ContactRulesSchema(_In):
@@ -360,7 +370,10 @@ class IntegrationSchema(Schema):
     def _shadow(self, obj):
         # The raw keys are bookkeeping for the next comparison, not something to show.
         s = obj.shadow_status
-        return {k: v for k, v in s.items() if not k.endswith("_keys")} if s else None
+        if not s:
+            return None
+        out = {k: v for k, v in s.items() if not k.endswith("_keys")}
+        return {**out, "error": stored(of_reader(), out.get("error"))}
 
 
 class IntegrationCreatedSchema(IntegrationSchema):

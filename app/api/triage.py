@@ -19,6 +19,8 @@ from ..core import levels as lv
 from ..models import Channel, EscalationPolicy, Incident, McpServer, Route, TriageJob, TriageProfile, now
 from ..triage import MODES, merge_labels
 from ..triage_engine import SHORTHOP_TOOLS
+from ..i18n import text
+from .schemas import Said
 
 blp = Blueprint("triage", __name__, url_prefix="/api/v1", description="AI triage")
 db = SessionLocal
@@ -104,34 +106,34 @@ def _builtin_fields(payload, row: TriageProfile | None) -> None:
     the provider needs one, reachable URLs, and only tools that exist."""
     prov = payload.get("provider")
     if prov not in llm.PROVIDERS:
-        abort(422, message="a built-in profile needs a model provider (anthropic or openai_compatible)")
+        abort(422, message=text("a built-in profile needs a model provider (anthropic or openai_compatible)"))
     payload["model"] = (payload.get("model") or "").strip() or llm.DEFAULT_MODELS[prov] or None
     base = (payload.get("base_url") or "").strip() or None
     payload["base_url"] = base
     if prov == "openai_compatible" and not (base and payload["model"]):
-        abort(422, message="an OpenAI-compatible profile needs a base URL and a model name")
+        abort(422, message=text("an OpenAI-compatible profile needs a base URL and a model name"))
     if base:
-        err = delivery.webhook_destination_error(base)
+        err = delivery.webhook_destination_error(base, text("the model URL"))
         if err:
-            abort(422, message=err.replace("webhook URL", "model URL"))
+            abort(422, message=err)
     key_after = payload["api_key"] if "api_key" in payload else (row.api_key if row else None)
     if prov == "anthropic" and not key_after:
-        abort(422, message="an Anthropic profile needs an API key")
+        abort(422, message=text("an Anthropic profile needs an API key"))
     if payload.get("min_level") and lv.find(st.incident_levels(), payload["min_level"]) is None:
-        abort(422, message=f"unknown level {payload['min_level']!r}")
+        abort(422, message=text("unknown level {min_level}", min_level=repr(payload['min_level'])))
     servers = {s.id: s for s in db.scalars(select(McpServer)).all()}
     clean = []
     for key in dict.fromkeys(payload.get("tool_allowlist") or []):
         source, _, name = key.partition(":")
         if source == "shorthop":
             if name not in SHORTHOP_TOOLS:
-                abort(422, message=f"{key}: not one of Shorthop's read tools")
+                abort(422, message=text("{key}: not one of Shorthop's read tools", key=key))
         else:
             srv = servers.get(source)
             if srv is None:
-                abort(422, message=f"{key}: no such MCP server")
+                abort(422, message=text("{key}: no such MCP server", key=key))
             if not any(t.get("name") == name for t in srv.tools_cache or []):
-                abort(422, message=f"{srv.name} does not offer a tool named {name!r} — refresh its tool list")
+                abort(422, message=text("{name} does not offer a tool named {name2} — refresh its tool list", name=srv.name, name2=repr(name)))
         clean.append(key)
     payload["tool_allowlist"] = clean
 
@@ -145,19 +147,19 @@ def _fields(payload, row: TriageProfile | None = None) -> dict:
         cid = payload.get("channel_id")
         ch = db.get(Channel, cid) if cid else None
         if ch is None:
-            abort(422, message="a webhook triage profile needs a webhook channel to send to")
+            abort(422, message=text("a webhook triage profile needs a webhook channel to send to"))
         if ch.kind != "webhook":
-            abort(422, message=f"channel {ch.name} is a {ch.kind} channel — triage needs a webhook channel")
+            abort(422, message=text("channel {name} is a {kind} channel — triage needs a webhook channel", name=ch.name, kind=ch.kind))
     if payload["max_window_s"] < payload["collection_window_s"]:
-        abort(422, message="the maximum window must be at least the collection window")
+        abort(422, message=text("the maximum window must be at least the collection window"))
     labels = payload.get("merge_labels")
     if labels is not None:
         labels = list(dict.fromkeys(x.strip() for x in labels if x.strip()))
         bad = [x for x in labels if not LABEL_NAME.match(x)]
         if bad:
-            abort(422, message=f"merge labels: not label names: {', '.join(bad)}")
+            abort(422, message=text("merge labels: not label names: {names}", names=', '.join(bad)))
         if len(labels) > MAX_MERGE_LABELS:
-            abort(422, message=f"at most {MAX_MERGE_LABELS} merge labels")
+            abort(422, message=text("at most {max} merge labels", max=MAX_MERGE_LABELS))
         if labels == tc.DEFAULT_MERGE_LABELS:
             labels = None   # stored as "the defaults", so a better default reaches it later
         payload["merge_labels"] = labels
@@ -169,7 +171,7 @@ def _commit_or_conflict() -> None:
         db.commit()
     except IntegrityError:
         db.rollback()
-        abort(409, message="a triage profile with that name already exists")
+        abort(409, message=text("a triage profile with that name already exists"))
 
 
 @blp.route("/triage-profiles")
@@ -198,7 +200,7 @@ def create_profile(payload):
 def update_profile(payload, profile_id):
     row = db.get(TriageProfile, profile_id)
     if row is None:
-        abort(404, message="triage profile not found")
+        abort(404, message=text("triage profile not found"))
     for k, v in _fields(payload, row).items():
         setattr(row, k, v)
     _commit_or_conflict()
@@ -214,10 +216,10 @@ def delete_profile(profile_id):
     nothing on screen saying so. Switch the routes off (or the profile, `enabled`) instead."""
     row = db.get(TriageProfile, profile_id)
     if row is None:
-        abort(404, message="triage profile not found")
+        abort(404, message=text("triage profile not found"))
     used = [r.name for r in db.scalars(select(Route).where(Route.triage_profile_id == row.id)).all()]
     if used:
-        abort(409, message=f"used by route(s): {', '.join(used)} — change them first")
+        abort(409, message=text("used by route(s): {names} — change them first", names=', '.join(used)))
     db.delete(row)
     db.commit()
     record(g.identity.name, "triage_profile.delete", target=row.name)
@@ -285,18 +287,17 @@ def adopt(payload):
     policy = db.get(EscalationPolicy, payload["policy_id"])
     ch = db.get(Channel, payload["channel_id"])
     if policy is None or ch is None:
-        abort(404, message="policy or channel not found")
+        abort(404, message=text("policy or channel not found"))
     if ch.kind != "webhook":
-        abort(422, message=f"channel {ch.name} is not a webhook channel")
+        abort(422, message=text("channel {name} is not a webhook channel", name=ch.name))
     steps = [dict(s) for s in policy.steps or []]
     first = steps[0] if steps else {"targets": []}
     keep = [t for t in first.get("targets", [])
             if not (t.get("type") == "channel" and t.get("id") == ch.id)]
     if len(keep) == len(first.get("targets", [])):
-        abort(422, message=f"channel {ch.name} is not in the first step of {policy.name}")
+        abort(422, message=text("channel {name} is not in the first step of {name2}", name=ch.name, name2=policy.name))
     if not keep:
-        abort(409, message=f"step 1 of {policy.name} pages only {ch.name} — add a person to "
-                           "it first, or nobody would be paged when it fires")
+        abort(409, message=text("step 1 of {name} pages only {name2} — add a person to it first, or nobody would be paged when it fires", name=policy.name, name2=ch.name))
 
     profile = db.scalar(select(TriageProfile).where(TriageProfile.channel_id == ch.id,
                                                     TriageProfile.mode == "webhook"))
@@ -340,7 +341,7 @@ class McpServerSchema(Schema):
     tools = fields.Function(lambda s: list(s.tools_cache or []))
     tools_cached_at = fields.DateTime(allow_none=True)
     last_ok_at = fields.DateTime(allow_none=True)
-    last_error = fields.Str(allow_none=True)
+    last_error = Said(allow_none=True)
     enabled = fields.Bool()
     created_at = fields.DateTime()
     used_by = fields.List(fields.Str())
@@ -383,13 +384,13 @@ def _server_out(rows):
 def _server_fields(payload) -> dict:
     url = payload["url"].strip()
     if not mcp_client_url_ok(url):
-        abort(422, message="the MCP server URL must be http(s)")
-    err = delivery.webhook_destination_error(url)
+        abort(422, message=text("the MCP server URL must be http(s)"))
+    err = delivery.webhook_destination_error(url, text("the MCP server URL"))
     if err:
-        abort(422, message=err.replace("webhook URL", "MCP server URL"))
+        abort(422, message=err)
     payload["url"] = url
     if payload["auth_kind"] == "header" and not HEADER_NAME.match(payload.get("auth_header_name") or ""):
-        abort(422, message="a header credential needs a valid header name")
+        abort(422, message=text("a header credential needs a valid header name"))
     if "auth_secret" in payload:
         payload["auth_secret"] = (payload["auth_secret"] or "").strip() or None
     return payload
@@ -417,7 +418,7 @@ def create_mcp_server(payload):
         db.commit()
     except IntegrityError:
         db.rollback()
-        abort(409, message="an MCP server with that name already exists")
+        abort(409, message=text("an MCP server with that name already exists"))
     record(g.identity.name, "mcp_server.create", target=row.name)
     return _server_out([row])[0]
 
@@ -425,7 +426,7 @@ def create_mcp_server(payload):
 def _server(server_id: str) -> McpServer:
     row = db.get(McpServer, server_id)
     if row is None:
-        abort(404, message="MCP server not found")
+        abort(404, message=text("MCP server not found"))
     return row
 
 
@@ -441,7 +442,7 @@ def update_mcp_server(payload, server_id):
         db.commit()
     except IntegrityError:
         db.rollback()
-        abort(409, message="an MCP server with that name already exists")
+        abort(409, message=text("an MCP server with that name already exists"))
     record(g.identity.name, "mcp_server.update", target=row.name)
     return _server_out([row])[0]
 
@@ -455,7 +456,7 @@ def delete_mcp_server(server_id):
     row = _server(server_id)
     used = _servers_used_by().get(row.id)
     if used:
-        abort(409, message=f"used by triage profile(s): {', '.join(used)} — take its tools off them first")
+        abort(409, message=text("used by triage profile(s): {names} — take its tools off them first", names=', '.join(used)))
     db.delete(row)
     db.commit()
     record(g.identity.name, "mcp_server.delete", target=row.name)
@@ -509,20 +510,20 @@ def run_triage_now(payload, incident_id):
     Not merged into a burst: the person asked about THIS incident."""
     inc = db.get(Incident, incident_id)
     if inc is None:
-        abort(404, message="incident not found")
+        abort(404, message=text("incident not found"))
     pid = payload.get("profile_id")
     if not pid and inc.route_id:
         route = db.get(Route, inc.route_id)
         pid = route.triage_profile_id if route else None
     profile = db.get(TriageProfile, pid) if pid else None
     if profile is None:
-        abort(409, message="its route has no triage profile — pick one")
+        abort(409, message=text("its route has no triage profile — pick one"))
     if not profile.enabled:
-        abort(409, message=f"triage profile {profile.name} is switched off")
+        abort(409, message=text("triage profile {name} is switched off", name=profile.name))
     waiting = db.scalar(select(TriageJob).where(TriageJob.incident_id == inc.id,
                                                 TriageJob.status == "pending"))
     if waiting is not None:
-        abort(409, message="a triage of this incident is already queued")
+        abort(409, message=text("a triage of this incident is already queued"))
     job = TriageJob(incident_id=inc.id, profile_id=profile.id, profile_name=profile.name,
                     incident_ids=[inc.id], not_before=now(), requested_by=g.identity.name)
     db.add(job)

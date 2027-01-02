@@ -15,6 +15,7 @@ from .schemas import (
     AlertListArgs, HistorySchema, NoteSchema, OccurrenceDetailSchema, OccurrenceSchema,
     ResolveSchema, SilenceCreateSchema, _In, SilenceListArgs, SilencePreviewSchema, SilenceSchema,
 )
+from ..i18n import said, text
 
 blp = Blueprint("alerts", __name__, url_prefix="/api/v1",
                 description="Alerts (occurrences), their history, and silences")
@@ -47,16 +48,16 @@ def _act(fn, *args, **kwargs):
     try:
         return fn(*args, **kwargs)
     except LookupError as e:
-        abort(404, message=str(e))
+        abort(404, message=said(e))
     except alert_ops.AlertError as e:
-        abort(409, message=str(e))
+        abort(409, message=said(e))
 
 
 def label_filters(raw: list[str]) -> dict[str, str]:
     out = {}
     for item in raw:
         if "=" not in item:
-            abort(422, message=f"label filter '{item}' must be key=value")
+            abort(422, message=text("label filter '{item}' must be key=value", item=item))
         k, v = item.split("=", 1)
         out[k.strip()] = v
     return out

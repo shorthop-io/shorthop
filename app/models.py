@@ -75,6 +75,8 @@ class User(Base):
     # are paged (app/core/contact.py); NULL = the default (email + every phone, at once).
     timezone: Mapped[str | None] = mapped_column(String(64), nullable=True)
     phone: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    # What the person reads Shorthop in (app/i18n.py LANGUAGES); NULL = the device's.
+    language: Mapped[str | None] = mapped_column(String(8), nullable=True)
     contact_rules: Mapped[list | None] = mapped_column(JSONType, nullable=True)
     # The person's Slack user id (U…), found by email the first time they act in Slack or are
     # paged there. Kept so a later Slack email change still maps to the same person.
@@ -1045,6 +1047,8 @@ class StatusPage(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     name: Mapped[str] = mapped_column(String(120), unique=True)
     created_at: Mapped[dt.datetime] = mapped_column(TS, default=now)
+    # What the public page is in (app/i18n.py LANGUAGES). Not that of whoever edits it.
+    language: Mapped[str] = mapped_column(String(8), default="en", server_default="en")
     slug: Mapped[str | None] = mapped_column(String(40), nullable=True)
     published: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     # First made public. The public history starts here: earlier days are "no data", not green.

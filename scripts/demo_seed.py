@@ -64,7 +64,7 @@ hook_ch = Channel(name="team chat", kind="webhook", config={"url": "https://hook
 desk_ch = Channel(name="operations desk", kind="phone", config={"number": "+46700000001", "method": "voice"})
 jira_ch = Channel(name="ops jira", kind="jira", config={
     "site": "https://acme.atlassian.net", "email": "shorthop@example.com", "api_token": "demo-token",
-    "project_key": "OPS", "issue_type": "Incident", "labels": ["prod"]})
+    "project_key": "OPS", "issue_type": "Bug", "labels": ["prod"]})
 # AI triage (triage.md): the agent's channel + a profile switched on for the platform route, and
 # an OLD-style setup (a triage webhook in a policy's first step) so the "move it" card shows.
 agent_ch = Channel(name="ai triage", kind="webhook", secret="shs_demo_agent", config={

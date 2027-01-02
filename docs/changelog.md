@@ -2,6 +2,19 @@
 
 Upgrade as described in [Running it](operations.md#upgrading). The database is migrated on start.
 
+## 0.4.0
+
+- Shorthop in **French, Italian, Spanish, German and Portuguese**. It follows your browser, or choose under **My account → Profile → Language**.
+  The phone app, notifications, text messages, calls, email and Slack follow it too. The Android app has them now; the iPhone app gets them in its next version.
+- **Settings → Language**: the language of shared channels, and of messages to people who have not chosen
+  one. See [Languages](languages.md).
+- Error messages, and the reasons in the Delivery log and on status pages, are in your language too. The API answers in
+  English as before.
+- A public [status page](status.md#tell-customers) has a language of its own, for its headings, states and dates.
+- Long text messages with letters like *é* or *ö* are sent in fewer parts through Vonage, so they cost less.
+- Push notifications sent through the relay no longer say how often an alert was seen before, who fixed it last
+  time, who resolved it, or who moved it to your team and their note. The app shows that.
+
 ## 0.3.0
 
 **Reaching people**

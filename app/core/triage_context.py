@@ -18,6 +18,8 @@ from __future__ import annotations
 import datetime as dt
 from dataclasses import dataclass, field
 
+from ..i18n import text
+
 # Labels that name ONE machine or service. Not `cluster` (in a one-cluster install every alert
 # shares it, so everything would be one burst) and not `namespace` (a busy namespace is the
 # same): the fires-together history covers the related alerts these miss.
@@ -55,14 +57,14 @@ def co_fire(a: set[str], b: set[str], pairs: dict[frozenset, float], threshold: 
     threshold 0 switches the history half off (the same signature still counts)."""
     same = a & b
     if same:
-        return "same alert"
+        return text("same alert")
     if threshold <= 0:
         return None
     best = 0.0
     for x in a:
         for y in b:
             best = max(best, pairs.get(frozenset((x, y)), 0.0))
-    return f"usually fires together ({best:.0%})" if best >= threshold else None
+    return text("usually fires together ({percent}%)", percent=round(best * 100)) if best >= threshold else None
 
 
 def related(new: IncView, members: list[IncView], merge_labels: list[str],
@@ -71,10 +73,10 @@ def related(new: IncView, members: list[IncView], merge_labels: list[str],
     for m in members:
         why = shared_label(new.labels, m.labels, merge_labels)
         if why:
-            return f"{why} as #{m.number}"
+            return text("{why} as #{n}", why=why, n=m.number)
         why = co_fire(new.signatures, m.signatures, pairs, threshold)
         if why:
-            return f"{why} with #{m.number}"
+            return text("{why} with #{n}", why=why, n=m.number)
     return None
 
 

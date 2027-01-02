@@ -104,7 +104,7 @@ def snapshot(page: StatusPage) -> dict:
     evs = events(page.id)
     states = published_states(page, evs)
     return {
-        "slug": page.slug, "revision": page.revision, "name": page.name,
+        "slug": page.slug, "revision": page.revision, "name": page.name, "language": page.language,
         "components": [{"id": c.id, "name": c.name, "group": c.group, "state": states[c.id],
                         "since": _iso(max(aware(page.published_at), aware(c.created_at)))}
                        for c in page.components],

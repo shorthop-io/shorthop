@@ -1,4 +1,6 @@
 """SHOR-9: pushing through the Shorthop push relay when one is configured."""
+import datetime as dt
+
 import pytest
 import requests
 from sqlalchemy import select
@@ -111,7 +113,7 @@ def test_registering_push_signs_the_phone_in_at_the_relay(client, fake):
     assert reg.json["relay_status"] == "registered"
     method, path, body = fake.calls[0]
     assert (method, path) == ("POST", "/v1/devices")
-    assert body == {"push_token": push_token(1), "platform": "android", "label": "pixel"}
+    assert body == {"push_token": push_token(1), "platform": "android", "label": "pixel", "language": "en"}
 
 
 def test_the_phone_learns_the_relay_installation_its_pages_carry(client, fake):
@@ -157,6 +159,42 @@ def test_page_through_the_relay_says_what_fired(client, fake):
     assert "critical" in body["body"]
 
 
+def test_who_fixed_it_last_time_never_goes_through_the_relay(client, fake, monkeypatch):
+    """shorthop.io/privacy: history and people are never sent. The app shows them."""
+    monkeypatch.setattr(delivery, "_history_line", lambda inc, lang="en": "Last fixed by ann@example.com: config change")
+    _, tok = _admin()
+    _, reg = _phone(client, tok)
+    delivery.send_push(SessionLocal, reg.json["id"], _Inc(), "triggered")
+    assert "ann@example.com" not in repr(fake.calls)
+    assert "ann@example.com" in delivery.push_text(_Inc(), "triggered")[1]   # straight to Expo, it is told
+
+
+def test_who_moved_it_and_their_note_never_go_through_the_relay(client, fake, monkeypatch):
+    monkeypatch.setattr(delivery, "_history_line", lambda inc, lang="en": "")
+    inc = _Inc()
+    inc.reassigned_at, inc.reassigned_by = dt.datetime.now(dt.timezone.utc), "ann@example.com"
+    inc.reassign_note = "from Platform (Default): customer Acme is angry"
+    _, tok = _admin()
+    _, reg = _phone(client, tok)
+    delivery.send_push(SessionLocal, reg.json["id"], inc, "triggered")
+    assert fake.calls[-1][2]["body"].endswith("Moved to this team.")
+    assert not any(x in repr(fake.calls) for x in ("ann@example.com", "Platform", "Acme"))
+    direct = delivery.push_text(inc, "triggered")[1]                          # straight to Expo, it is told
+    assert "ann@example.com" in direct and "Acme" in direct
+    assert "Déplacé vers cette équipe." in delivery.push_text(inc, "triggered", "fr", details=False)[1]
+
+
+def test_who_resolved_it_never_goes_through_the_relay(client, fake):
+    inc = _Inc()
+    inc.resolved_by = "ann@example.com"
+    _, tok = _admin()
+    _, reg = _phone(client, tok)
+    delivery.send_push(SessionLocal, reg.json["id"], inc, "resolved")
+    assert fake.calls[-1][2]["body"].endswith("Resolved.")
+    assert "ann@example.com" not in repr(fake.calls)
+    assert "Resolved by ann@example.com." in delivery.push_text(inc, "resolved")[1]   # straight to Expo, it is told
+
+
 def test_the_phones_prefs_for_this_shorthop_reach_the_relay(client, fake):
     """The app sends its label, channel and loudness for this Shorthop with its push token;
     every page through the relay carries them, and an app that sends none pages as before."""
@@ -179,17 +217,18 @@ def test_content_off_sends_only_the_incident_id(client, fake):
     _, reg = _phone(client, tok)
     delivery.send_push(SessionLocal, reg.json["id"], _Inc(), "triggered")
     _, _, body = fake.calls[-1]
-    assert body == {"device_id": next(iter(fake.devices)), "incident_id": "inc-123", "event": "triggered"}
+    assert body == {"device_id": next(iter(fake.devices)), "incident_id": "inc-123", "event": "triggered",
+                    "language": "en"}
     assert "DB primary" not in repr(fake.calls)
 
 
 def test_push_text_leads_with_the_open_alerts_summary(monkeypatch):
-    monkeypatch.setattr(delivery, "_history_line", lambda inc: "")
+    monkeypatch.setattr(delivery, "_history_line", lambda inc, lang="en": "")
     inc = _Inc()
     inc.alerts = [_Alert("old one", resolved=True), _Alert("", "Replication lag\n  over 30s")]
     title, body = delivery.push_text(inc, "triggered")
     assert title == "Firing: #7 DB primary down"
-    assert body == "Replication lag over 30s critical · 1 open alert(s)."
+    assert body == "Replication lag over 30s critical · 1 open alert."
 
 
 def test_push_text_says_what_resolved():
@@ -201,7 +240,7 @@ def test_push_text_says_what_resolved():
 
 
 def test_push_text_is_capped(monkeypatch):
-    monkeypatch.setattr(delivery, "_history_line", lambda inc: "")
+    monkeypatch.setattr(delivery, "_history_line", lambda inc, lang="en": "")
     inc = _Inc()
     inc.alerts = [_Alert("x" * 1000)]
     assert len(delivery.push_text(inc, "triggered")[1]) == 400

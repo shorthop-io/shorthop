@@ -21,6 +21,7 @@ from ..audit import record
 from ..auth import hash_token, new_token, require, role_scopes, scopes_allow
 from ..db import SessionLocal
 from ..models import CalendarFeed, Schedule, User, now
+from ..i18n import text
 
 blp = Blueprint("calendar", __name__, url_prefix="/api/v1", description="Calendar (iCal) feeds of on-call shifts")
 public = FlaskBlueprint("calendar_public", __name__)
@@ -77,12 +78,12 @@ def create_feed(payload):
     active = db.scalars(select(CalendarFeed).where(CalendarFeed.user_id == uid,
                                                    CalendarFeed.revoked.is_(False))).all()
     if len(active) >= MAX_FEEDS:
-        abort(409, message=f"at most {MAX_FEEDS} calendar links — revoke one you no longer use")
+        abort(409, message=text("at most {max} calendar links — revoke one you no longer use", max=MAX_FEEDS))
     sched = None
     if payload["kind"] == "schedule":
         sched = db.get(Schedule, payload.get("schedule_id") or "")
         if sched is None:
-            abort(422, message="schedule_id: that schedule does not exist")
+            abort(422, message=text("schedule_id: that schedule does not exist"))
     plaintext, digest, prefix = new_token(FEED_PREFIX)
     row = CalendarFeed(user_id=uid, kind=payload["kind"], schedule_id=sched.id if sched else None,
                        name=f"On call — {sched.name}" if sched else "My on-call shifts",
@@ -102,7 +103,7 @@ def revoke_feed(feed_id):
     row = db.get(CalendarFeed, feed_id)
     # OX Agent: Broken Access Control prevented — only the feed's owner can revoke it
     if row is None or row.user_id != g.identity.user_id:
-        abort(404, message="calendar link not found")
+        abort(404, message=text("calendar link not found"))
     row.revoked = True
     db.commit()
     record(g.identity.name, "calendar_feed.revoke", target=row.name, detail=row.prefix)
@@ -125,7 +126,7 @@ def download(args):
     if args.get("schedule_id"):
         s = db.get(Schedule, args["schedule_id"])
         if s is None:
-            abort(404, message="schedule not found")
+            abort(404, message=text("schedule not found"))
         body, fname = feeds.schedule(s, f"download:{s.id}"), f"oncall-{s.name}.ics"
     else:
         body, fname = feeds.mine(g.identity.user, f"download:{g.identity.user_id}"), "my-oncall.ics"

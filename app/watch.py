@@ -34,6 +34,7 @@ from . import config as cfg
 from . import relay
 from .db import SessionLocal
 from .models import Integration, now
+from .i18n import text
 
 logger = logging.getLogger(__name__)
 
@@ -65,8 +66,7 @@ def call(method: str, path: str, json: dict | None = None, params: dict | None =
     not configured; otherwise returns the response for the caller to map."""
     conf = relay.config()
     if conf is None:
-        raise relay.RelayError("Shorthop Watch runs on the push relay — set Settings → Push "
-                               "relay first")
+        raise relay.RelayError(text("Shorthop Watch runs on the push relay — set Settings → Push relay first"))
     url, key = conf
     try:
         return requests.request(method, f"{url}/v1/watch{path}", json=json, params=params,
@@ -74,7 +74,7 @@ def call(method: str, path: str, json: dict | None = None, params: dict | None =
                                 headers={"Authorization": f"Bearer {key}",
                                          "Accept": "application/json"})
     except requests.RequestException as e:
-        raise relay.RelayError(f"could not reach the push relay ({type(e).__name__})") from None
+        raise relay.RelayError(text("could not reach the push relay ({kind})", kind=type(e).__name__)) from None
 
 
 def _due(integ: Integration, t: dt.datetime) -> bool:

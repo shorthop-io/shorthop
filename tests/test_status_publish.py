@@ -102,7 +102,7 @@ def test_only_what_a_person_published_leaves(client, h, prom, net, pub):  # noqa
     sent = json.dumps(body)
     for secret in ("SecretDbHost", "boss@example.com", "matchers", "i" * 36, "observed"):
         assert secret not in sent
-    assert set(body) == {"slug", "revision", "name", "components", "events"}
+    assert set(body) == {"slug", "revision", "name", "language", "components", "events"}
     assert set(body["events"][0]) == {"id", "kind", "title", "impact", "state", "started_at",
                                       "ended_at", "components", "updates"}
     assert body["events"][0]["updates"][0]["text"] == "We are looking into it."
@@ -308,3 +308,20 @@ def test_where_pages_are_hosted(client, h, net):  # noqa: F811
         net.reply = _Resp(status, {})
         r = client.get(f"{S}/hosting", headers=h)
         assert r.status_code == 200 and r.json["url"] is None and r.json["problem"]
+
+
+def test_a_page_has_its_own_language(client, h, net, pub):  # noqa: F811
+    """Not the editor's, and not translated by us: it only goes along with the snapshot."""
+    assert net.calls[-1][2]["language"] == "en"
+    put = lambda **b: client.put(f"{S}/pages/{pub[0]}", json={"name": "Shop", **b}, headers=h)  # noqa: E731
+    assert put(language="fr").json["language"] == "fr"
+    assert status_publish.tick() == 1 and net.calls[-1][2]["language"] == "fr"
+    assert put().json["language"] == "fr"   # an older client that does not know of it
+    assert put(language="sv").status_code == 422
+
+
+def test_a_new_page_starts_in_the_installations_language(client, h, app):  # noqa: F811
+    st.put({"default_language": "it"}, "test")
+    SessionLocal.commit()
+    new = lambda **b: client.post(f"{S}/pages", json=b, headers=h).json["language"]  # noqa: E731
+    assert new(name="A") == "it" and new(name="B", language="de") == "de"

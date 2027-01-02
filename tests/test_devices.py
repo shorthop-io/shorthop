@@ -80,7 +80,7 @@ def test_a_direct_push_names_this_server(client, monkeypatch):
         def json(self):
             return {"data": {"status": "ok"}}
     monkeypatch.setattr(delivery.requests, "post", lambda url, json, **k: sent.append(json) or Resp())
-    monkeypatch.setattr(delivery, "_history_line", lambda inc: "")
+    monkeypatch.setattr(delivery, "_history_line", lambda inc, lang="en": "")
 
     class Inc:
         number, title, severity, alerts, id = 1, "X", "", [], "i"
@@ -107,7 +107,7 @@ def test_a_direct_push_follows_the_phones_prefs_for_this_shorthop(client, monkey
         def json(self):
             return {"data": {"status": "ok"}}
     monkeypatch.setattr(delivery.requests, "post", lambda url, json, **k: sent.append(json) or Resp())
-    monkeypatch.setattr(delivery, "_history_line", lambda inc: "")
+    monkeypatch.setattr(delivery, "_history_line", lambda inc, lang="en": "")
 
     class Inc:
         number, title, severity, alerts, id = 1, "X", "", [], "i"
@@ -135,7 +135,7 @@ def test_device_not_registered_drops_the_push_token(client, monkeypatch):
     class Inc:
         number, title, severity, alerts, id = 1, "X", "", [], "i"
         reassigned_at = None
-    monkeypatch.setattr(delivery, "_history_line", lambda inc: "")
+    monkeypatch.setattr(delivery, "_history_line", lambda inc, lang="en": "")
     with pytest.raises(delivery.DeliveryError, match="DeviceNotRegistered"):
         delivery.send_push(SessionLocal, dev.id, Inc(), "triggered")
     assert SessionLocal.get(Device, dev.id).push_token is None

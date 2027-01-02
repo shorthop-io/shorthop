@@ -4,6 +4,9 @@
  *
  *   SHORTHOP_URL=http://localhost:8099 OUT=/tmp/shots node scripts/render.mjs
  *
+ * SHORTHOP_LANG=fr renders in that language (set on the demo account, as a person would) and also
+ * reports English left on a page.
+ *
  * Needs a server seeded by scripts/demo_seed.py. Checks per page: horizontal overflow of the
  * page, an element sticking out of its card, text reading "undefined" / "NaN" / "Invalid
  * Date", and that the page actually rendered content (a blank page must fail, not pass).
@@ -27,6 +30,26 @@ const login = await fetch(`${BASE}/login`, {
 const cookie = (login.headers.get("set-cookie") || "").split(";")[0];
 if (!cookie.startsWith("shorthop_session=")) throw new Error(`login failed: ${login.status}`);
 const [cname, cvalue] = [cookie.slice(0, cookie.indexOf("=")), cookie.slice(cookie.indexOf("=") + 1)];
+
+// The language is the account's own setting, so this also proves that the setting reaches the pages.
+const LANG = process.env.SHORTHOP_LANG || "en";
+const me = await (await fetch(`${BASE}/api/v1/me`, { headers: { cookie } })).json();
+const put = await fetch(`${BASE}/api/v1/me`, { method: "PUT", body: JSON.stringify({ language: LANG }),
+  headers: { cookie, "Content-Type": "application/json", "X-CSRF-Token": me.csrf_token } });
+if (!put.ok) throw new Error(`language ${LANG}: ${put.status} ${await put.text()}`);
+const WORDS = LANG === "en" ? {} : (await import(`../src/i18n/${LANG}.ts`)).default;
+/** The clicks below find a button by its English text: the same clicks in the page's language. */
+// Inside a "…" string and a '…' selector at once, so both quotes are out of reach of the word.
+const inSelector = (w) => `'${w.replace(/['"]/g, (c) => `\\\\${c.codePointAt(0).toString(16)} `)}'`;
+const said = (action) => action
+  .replace(/^(.*)$/s, (a) => a.replace(/"((?:[^"\\]|\\.)*)"/g, (m, k) => (typeof WORDS[k] === "string" ? JSON.stringify(WORDS[k]) : m)))
+  .replace(/placeholder='([^']+)'/g, (m, k) => (WORDS[k] ? `placeholder=${inSelector(WORDS[k])}` : m))
+  .replace("aria-label^='Next 14'", (m) => (WORDS["Next {n} days"] ? `aria-label=${inSelector(WORDS["Next {n} days"].replace("{n}", "14"))}` : m));
+// Texts that must not be on a translated page: an English key whose translation is different.
+// The demo's own names (scripts/demo_seed.py) are data, and two texts come from the server (M8 step 4).
+const DATA = new Set(["Platform", "platform primary", "platform on-call", "silent socket is P1", "our agent", "ops mailbox",
+  "node down mutes its pods", "Web shop", "Payments", "Checkout", "database alerts", "Weekly", "none", "API key"]);
+const ENGLISH = Object.entries(WORDS).filter(([k, v]) => typeof v === "string" && !/[{<#]/.test(k) && v.toLowerCase() !== k.toLowerCase() && !DATA.has(k) && !Object.values(WORDS).includes(k)).map(([k]) => k);
 
 const alerts = await (await fetch(`${BASE}/api/v1/alerts`, { headers: { cookie } })).json();
 const incs = await (await fetch(`${BASE}/api/v1/incidents`, { headers: { cookie } })).json();
@@ -88,7 +111,7 @@ const PAGES = [
   ["channels-jira", "/channels", `(() => { const b = (t) => [...document.querySelectorAll("button")].find((x) => x.textContent.trim() === t); b("New channel")?.click(); setTimeout(() => b("Jira")?.click(), 150); })()`],
   ["triage", "/triage"],
   // Behind clicks (P4): the profile form in built-in mode, with the tool picker; an MCP server's editor.
-  ["triage-builtin", "/triage", `(async () => { const w = (ms) => new Promise((r) => setTimeout(r, ms)); await w(400); [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "New profile")?.click(); await w(200); [...document.querySelectorAll("button.seg-btn")].find((b) => b.textContent.includes("built-in"))?.click(); })()`],
+  ["triage-builtin", "/triage", `(async () => { const w = (ms) => new Promise((r) => setTimeout(r, ms)); await w(400); [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "New profile")?.click(); await w(200); [...document.querySelectorAll("button.seg-btn")].find((b) => b.textContent.includes("Shorthop runs it (built-in)"))?.click(); })()`],
   ["triage-mcp-edit", "/triage", `setTimeout(() => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Add server")?.click(), 400)`],
   ...(mergedInc ? [["incident-merged", `/incidents/${mergedInc.id}`]] : []),
   ...(candidate ? [["alert-runbook-draft", `/alerts/${candidate.alert_id}?draft=1`]] : []),
@@ -106,7 +129,7 @@ const PAGES = [
   ["messages-open", "/messages", `setTimeout(() => document.querySelector("tbody .link-btn")?.click(), 400)`],
   ["status", "/status"],
   // Behind clicks: a component with two sources being edited, with "Which alerts match now?" answered.
-  ["status-edit", "/status", `setTimeout(() => { [...document.querySelectorAll(".st-row")].find((r) => r.textContent.includes("Invoices"))?.querySelector("button:not([aria-label])")?.click(); setTimeout(() => [...document.querySelectorAll("button")].find((b) => b.textContent.includes("Which alerts match"))?.click(), 200); }, 300)`],
+  ["status-edit", "/status", `setTimeout(() => { [...document.querySelectorAll(".st-row")].find((r) => r.textContent.includes("Invoices"))?.querySelector("button:not([aria-label])")?.click(); setTimeout(() => [...document.querySelectorAll("button")].find((b) => b.textContent.includes("Which alerts match now?"))?.click(), 200); }, 300)`],
   // The forms for telling customers: a new event, and an update on the open one.
   ["status-tell", "/status", `setTimeout(() => { for (const t of ["New update", "Post update"]) [...document.querySelectorAll("button")].find((b) => b.textContent.includes(t))?.click(); }, 300)`],
   // Behind a click: a new page, with its public address (shown only when a relay says where it hosts).
@@ -151,6 +174,7 @@ const PAGES = [
   ["settings-email", "/settings?tab=email"],
   ["settings-phones", "/settings?tab=phones"],
   ["settings-network", "/settings?tab=network"],
+  ["settings-language", "/settings?tab=language"],
   // Behind a click: the Slack tab with its manifest shown.
   ["settings-slack", "/settings?tab=slack", `setTimeout(() => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "this manifest")?.click(), 400)`],
   ["channels-slack", "/channels", `(() => { const b = (t) => [...document.querySelectorAll("button")].find((x) => x.textContent.trim() === t); b("New channel")?.click(); setTimeout(() => b("Slack app")?.click(), 150); })()`],
@@ -188,13 +212,24 @@ const send = (method, params = {}) => new Promise((res, rej) => {
   pending.set(id, (m) => { clearTimeout(timer); m.error ? rej(new Error(`${method}: ${m.error.message}`)) : res(m.result); });
   ws.send(JSON.stringify({ id, method, params }));
 });
-const evaluate = async (expr) => (await send("Runtime.evaluate", { expression: expr, returnByValue: true, awaitPromise: true })).result.value;
+const evaluate = async (expr) => {
+  const r = await send("Runtime.evaluate", { expression: expr, returnByValue: true, awaitPromise: true });
+  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
+  return r.result.value;
+};
+let late = [];   // what a click's own timers threw, after evaluate() had returned
+ws.addEventListener("message", (e) => {
+  const m = JSON.parse(e.data);
+  if (m.method === "Runtime.exceptionThrown") late.push(m.params.exceptionDetails.exception?.description?.split("\n")[0] || m.params.exceptionDetails.text);
+});
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 await send("Page.enable");
+await send("Runtime.enable");
 await send("Network.enable");
 await send("Network.setCookie", { name: cname, value: cvalue, url: BASE });
 
+// "Teams" in a list to choose from is Microsoft's, not our word for teams.
 const PROBE = `(() => {
   const problems = [];
   const vw = document.documentElement.clientWidth;
@@ -202,6 +237,9 @@ const PROBE = `(() => {
   const text = document.querySelector(".main")?.innerText || "";
   if (text.trim().length < 40) problems.push("page looks empty");
   for (const bad of ["undefined", "NaN", "Invalid Date", "[object Object]"]) if (text.includes(bad)) problems.push("text contains " + bad);
+  const english = new Set(${JSON.stringify(ENGLISH)});
+  for (const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); w.nextNode();) if (english.has(w.currentNode.data.trim()) && !w.currentNode.parentElement.closest("code, pre, textarea") && !(w.currentNode.data === "Teams" && w.currentNode.parentElement.tagName === "OPTION")) problems.push("still English: " + w.currentNode.data.trim());
+  if (document.documentElement.lang !== ${JSON.stringify(LANG)}) problems.push("page language is " + document.documentElement.lang);
   const inScroll = (el) => { for (let p = el.parentElement; p; p = p.parentElement) { const s = getComputedStyle(p); if (/(auto|scroll|hidden)/.test(s.overflowX) && p.scrollWidth > p.clientWidth) return true; } return false; };
   for (const card of document.querySelectorAll(".card")) {
     const cr = card.getBoundingClientRect();
@@ -221,11 +259,12 @@ for (const theme of THEMES) {
     for (const [name, path, action] of PAGES) {
       if (ONLY && !ONLY.has(name)) continue;
       let problems;
+      late = [];
       try {
         await send("Page.navigate", { url: BASE + path });
         await sleep(1400);
-        if (action) { await evaluate(action); await sleep(700); }
-        problems = await evaluate(PROBE);
+        if (action) { await evaluate(said(action)); await sleep(700); }
+        problems = [...await evaluate(PROBE), ...late.map((x) => `script error: ${x}`)];
         if (name === "tokens-pairing" && !(await evaluate(`!!document.querySelector("img.pair-qr")?.naturalWidth`))) problems.push("no QR code rendered");
         const shot = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true });
         writeFileSync(join(OUT, `${name}-${vp}-${theme}.png`), Buffer.from(shot.data, "base64"));

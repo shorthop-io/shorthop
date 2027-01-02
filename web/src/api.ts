@@ -1,5 +1,6 @@
 /** Shorthop API client. Same-origin, session cookie; every write sends the CSRF token the
  *  server handed out on /api/v1/me (cookie-authenticated writes without it are refused). */
+import { language, tr } from "./i18n";
 
 export interface SuggestionMarks { right: number; wrong: number; mine: "right" | "wrong" | null }
 export interface TimelineEvent {
@@ -93,7 +94,7 @@ export interface User {
 export interface ContactRule { method: "push" | "email" | "slack" | "sms" | "voice"; delay_minutes: number; severities: string[] | null }
 export interface Me extends User {
   scopes: string[]; csrf_token: string; via: string;
-  timezone: string | null; phone: string | null;
+  timezone: string | null; phone: string | null; language: string | null;
   /** The rules in force — the default ones when contact_rules_default. */
   contact_rules: ContactRule[]; contact_rules_default: boolean;
   /** An admin has set up texting / calling (absent on an older server). */
@@ -159,16 +160,17 @@ export interface AuditEntry {
   detail: string;
 }
 
+// Getters, not values: the phone app shares this file and changes language without a restart.
 export const RESOLUTION_CATEGORIES: { value: string; label: string }[] = [
-  { value: "fixed", label: "Fixed" },
-  { value: "restarted", label: "Restarted" },
-  { value: "scaled", label: "Scaled" },
-  { value: "config_change", label: "Config change" },
-  { value: "rollback", label: "Rollback" },
-  { value: "upstream", label: "Upstream / dependency" },
-  { value: "false_positive", label: "False positive" },
-  { value: "no_action", label: "No action needed" },
-  { value: "other", label: "Other" },
+  { value: "fixed", get label() { return tr("Fixed"); } },
+  { value: "restarted", get label() { return tr("Restarted"); } },
+  { value: "scaled", get label() { return tr("Scaled"); } },
+  { value: "config_change", get label() { return tr("Config change"); } },
+  { value: "rollback", get label() { return tr("Rollback"); } },
+  { value: "upstream", get label() { return tr("Upstream / dependency"); } },
+  { value: "false_positive", get label() { return tr("False positive"); } },
+  { value: "no_action", get label() { return tr("No action needed"); } },
+  { value: "other", get label() { return tr("Other"); } },
 ];
 
 export const SCOPES = [
@@ -219,7 +221,8 @@ export function setCsrf(token: string) {
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const headers: Record<string, string> = { Accept: "application/json" };
+  // The server words its errors, and the reasons it keeps, in this language.
+  const headers: Record<string, string> = { Accept: "application/json", "X-Shorthop-Language": language() };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (method !== "GET") headers["X-CSRF-Token"] = csrf;
   const resp = await fetch(path, {
@@ -231,7 +234,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   if (resp.status === 401) {
     // The session expired: back to the login page, returning here afterwards.
     window.location.href = `/login?next=${encodeURIComponent(window.location.pathname)}`;
-    throw new ApiError(401, "Signed out");
+    throw new ApiError(401, tr("Signed out"));
   }
   if (resp.status === 204) return undefined as T;
   const data = await resp.json().catch(() => null);
@@ -253,7 +256,7 @@ const q = (params: Record<string, string | string[] | number | undefined>) => {
 
 export const api = {
   me: () => request<Me>("GET", "/api/v1/me"),
-  updateMe: (body: { name?: string; timezone?: string | null; phone?: string | null }) =>
+  updateMe: (body: { name?: string; timezone?: string | null; phone?: string | null; language?: string | null }) =>
     request<Me>("PUT", "/api/v1/me", body),
   setContactRules: (rules: ContactRule[] | null) => request<Me>("PUT", "/api/v1/me/contact-rules", { rules }),
 
@@ -769,7 +772,7 @@ export const phoneApi = {
 
 /* --- admin settings ------------------------------------------------------------------- */
 
-export type SettingKey = "prometheus_allowed_hosts" | "webhook_private_hosts" | "smtp_host" | "smtp_port" | "smtp_user"
+export type SettingKey = "default_language" | "prometheus_allowed_hosts" | "webhook_private_hosts" | "smtp_host" | "smtp_port" | "smtp_user"
   | "smtp_password" | "smtp_from" | "smtp_starttls" | "relay_url" | "relay_key" | "relay_send_content"
   | "slack_bot_token" | "slack_app_token" | "incident_levels" | "triage_builtin_enabled";
 export interface SettingItem {
@@ -862,7 +865,7 @@ export interface StatusEvent {
 export interface StatusEventIn { title: string; impact: PublicImpact; component_ids: string[] }
 export interface StatusComponentIn { name: string; group: string; page_id?: string; sources: StatusSourceIn[] }
 export interface StatusPage {
-  id: string; name: string; state: ObservedState | null; components: StatusComponent[];
+  id: string; name: string; language: string; state: ObservedState | null; components: StatusComponent[];
   published: boolean; slug: string | null; public_url: string | null; sending: boolean; withdrawing: boolean;
   send_error: string | null; confirmed_at: string | null; events: StatusEvent[];
 }
@@ -872,8 +875,8 @@ const statusPath = (kind: "pages" | "components" | "events" | "updates", id: str
 export const statusApi = {
   view: () => request<StatusView>("GET", "/api/v1/status"),
   hosting: () => request<{ url: string | null; problem: string | null }>("GET", "/api/v1/status/hosting"),
-  createPage: (name: string, slug: string | null) => request<StatusPage>("POST", "/api/v1/status/pages", { name, slug }),
-  renamePage: (id: string, name: string) => request<StatusPage>("PUT", statusPath("pages", id), { name }),
+  createPage: (name: string, slug: string | null, language: string) => request<StatusPage>("POST", "/api/v1/status/pages", { name, slug, language }),
+  updatePage: (id: string, name: string, language: string) => request<StatusPage>("PUT", statusPath("pages", id), { name, language }),
   deletePage: (id: string) => request<void>("DELETE", statusPath("pages", id)),
   order: (id: string, ids: string[]) => request<StatusPage>("PUT", `${statusPath("pages", id)}/order`, { ids }),
   createComponent: (pageId: string, body: StatusComponentIn) =>

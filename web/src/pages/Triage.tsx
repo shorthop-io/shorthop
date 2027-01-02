@@ -4,6 +4,8 @@ import { McpServers, ToolPicker } from "../components/TriageTools";
 import { Link, useMe, usePoll } from "../app";
 import { Icon } from "../components/Icon";
 import { Empty, ErrorNotice, Field } from "../components/ui";
+import { T } from "../i18n/T";
+import { tn, tr } from "../i18n";
 
 /* AI triage (triage.md). A PROFILE says how an incident is triaged; a ROUTE switches it on.
    Two modes: "webhook" sends the incident to the operator's own agent, which writes back a
@@ -35,14 +37,14 @@ const fromProfile = (p: TriageProfile): Draft => ({
   max_jobs_per_hour: p.max_jobs_per_hour, min_level: p.min_level, apiKey: "", hasKey: p.has_api_key,
 });
 const PROVIDER_LABEL: Record<TriageProvider, string> = {
-  anthropic: "Anthropic (Claude)", openai_compatible: "OpenAI-compatible (Azure, vLLM, Ollama, a local model)",
+  anthropic: "Anthropic (Claude)", openai_compatible: tr("OpenAI-compatible (Azure, vLLM, Ollama, a local model)"),
 };
 
 /** "60 s", "3 min", "1 min 30 s": the window in the words a person would say it. */
 function secs(n: number): string {
   if (n < 60) return `${n} s`;
   const m = Math.floor(n / 60), r = n % 60;
-  return r ? `${m} min ${r} s` : `${m} min`;
+  return r ? tr("{m} min {r} s", { m, r }) : `${m} min`;
 }
 
 export function Triage() {
@@ -79,7 +81,7 @@ export function Triage() {
   };
 
   const remove = async (p: TriageProfile) => {
-    if (!window.confirm(`Delete triage profile "${p.name}"? Its channel is kept.`)) return;
+    if (!window.confirm(tr("Delete triage profile \"{name}\"? Its channel is kept.", { name: p.name }))) return;
     setError(null);
     try {
       await triage.deleteProfile(p.id);
@@ -90,7 +92,7 @@ export function Triage() {
   };
 
   const toggleEngine = async () => {
-    if (engineOn && !window.confirm("Switch off built-in triage for every profile? Queued runs are skipped, with the reason, until it is on again.")) return;
+    if (engineOn && !window.confirm(tr("Switch off built-in triage for every profile? Queued runs are skipped, with the reason, until it is on again."))) return;
     setError(null);
     try {
       await settingsApi.put({ triage_builtin_enabled: !engineOn });
@@ -101,8 +103,9 @@ export function Triage() {
   };
 
   const adopt = async (l: TriageLegacy) => {
-    if (!window.confirm(`Take ${l.channel_name} out of step 1 of ${l.policy_name}, and switch triage on for `
-      + `${l.routes.length ? l.routes.join(", ") : "the routes that use it"} instead?`)) return;
+    if (!window.confirm(tr("Take {channel_name} out of step 1 of {policy_name}, and switch triage on for {routes} instead?", {
+      channel_name: l.channel_name, policy_name: l.policy_name, routes: l.routes.length ? l.routes.join(", ") : tr("the routes that use it"),
+    }))) return;
     setError(null);
     try {
       setMoved(await triage.adopt(l.policy_id, l.channel_id));
@@ -116,47 +119,45 @@ export function Triage() {
   return (
     <div className="page">
       <div className="section-head">
-        <h2>AI triage</h2>
-        {manage && !draft && <button className="btn-primary" onClick={() => { setError(null); setDraft(blank()); }}><Icon name="plus" size={15} /> New profile</button>}
+        <h2>{tr("AI triage")}</h2>
+        {manage && !draft && <button className="btn-primary" onClick={() => { setError(null); setDraft(blank()); }}><Icon name="plus" size={15} />{" "}{tr("New profile")}</button>}
       </div>
       {/* One span: .glance is a flex row, and a bare <strong> would become its own column. */}
       <p className="glance"><span>
-        When a route with triage on opens an incident, Shorthop sends it to your agent. The agent investigates and
-        writes back a note marked <strong>suggestion · unverified</strong>. Triage runs beside paging and never delays a page.
+        <T k="When a route with triage on opens an incident, Shorthop sends it to your agent. The agent investigates and writes back a note marked <b>suggestion · unverified</b>. Triage runs beside paging and never delays a page." c={{ b: (kids) => <strong>{kids}</strong> }} />
       </span></p>
       <ErrorNotice>{profiles.error || legacy.error || error}</ErrorNotice>
 
       {moved && (
         <p className="notice">
-          Moved to profile <strong>{moved.profile_name}</strong>{moved.profile_created ? " (new)" : ""}. Triage is on for{" "}
-          {moved.routes_switched.length ? moved.routes_switched.join(", ") : "no route yet"}.
-          {moved.routes_kept_other_profile.length > 0 && <> Left alone, already on another profile: {moved.routes_kept_other_profile.join(", ")}.</>}
+          <T k="Moved to profile <b>{name}</b>." c={{ b: (kids) => <strong>{kids}</strong> }} v={{ name: moved.profile_name }} />{" "}
+          {moved.routes_switched.length ? tr("Triage is on for {list}.", { list: moved.routes_switched.join(", ") }) : tr("Triage is on for no route yet.")}
+          {moved.routes_kept_other_profile.length > 0 && <>{" "}{tr("Left alone, already on another profile: {list}.", { list: moved.routes_kept_other_profile.join(", ") })}</>}
         </p>
       )}
 
       {admin && engine.data && (
         <p className={`notice${engineOn ? "" : " notice--warn"}`}>
-          {engineOn ? "Built-in triage is on." : "Built-in triage is switched OFF: profiles in built-in mode skip every run, with the reason."}
-          {" "}<button className="link-btn" onClick={toggleEngine}>{engineOn ? "Switch it off" : "Switch it on"}</button>
+          {engineOn ? tr("Built-in triage is on.") : tr("Built-in triage is switched OFF: profiles in built-in mode skip every run, with the reason.")}
+          {" "}<button className="link-btn" onClick={toggleEngine}>{engineOn ? tr("Switch it off") : tr("Switch it on")}</button>
         </p>
       )}
 
       {(legacy.data ?? []).length > 0 && (
         <section className="card pad">
-          <h3 className="sub">Still triaging through escalation</h3>
+          <h3 className="sub">{tr("Still triaging through escalation")}</h3>
           <p className="muted small">
-            These policies send a triage webhook from their first escalation step. That works, but the route doesn't show it, and
-            it is not the triage queue. Moving it puts the same channel on the routes instead.
+            {tr("These policies send a triage webhook from their first escalation step. That works, but the route doesn't show it, and it is not the triage queue. Moving it puts the same channel on the routes instead.")}
           </p>
           <ul className="triage-legacy">
             {legacy.data!.map((l) => (
               <li key={`${l.policy_id}-${l.channel_id}`}>
                 <span>
-                  <strong>{l.channel_name}</strong> <span className="muted">in step 1 of</span> {l.policy_name}
-                  <span className="muted small"> · routes: {l.routes.length ? l.routes.join(", ") : "none"}</span>
-                  {l.only_target && <span className="error small"> · step 1 pages only this channel — add a person to it first</span>}
+                  <strong>{l.channel_name}</strong> <span className="muted">{tr("in step 1 of")}</span> {l.policy_name}
+                  <span className="muted small">{" "}{tr("· routes: {list}", { list: l.routes.length ? l.routes.join(", ") : tr("none##route") })}</span>
+                  {l.only_target && <span className="error small">{" "}{tr("· step 1 pages only this channel — add a person to it first")}</span>}
                 </span>
-                {manage && !l.only_target && <button className="btn-ghost btn-sm" onClick={() => adopt(l)}><Icon name="move" size={14} /> Move to the routes</button>}
+                {manage && !l.only_target && <button className="btn-ghost btn-sm" onClick={() => adopt(l)}><Icon name="move" size={14} />{" "}{tr("Move to the routes")}</button>}
               </li>
             ))}
           </ul>
@@ -165,122 +166,122 @@ export function Triage() {
 
       {draft && (
         <form className="card pad form-stack" onSubmit={(e) => { e.preventDefault(); save(); }}>
-          <h3 className="sub">{draft.id ? `Edit ${draft.name}` : "New triage profile"}</h3>
-          <Field label="Name"><input required maxLength={200} value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="our agent" /></Field>
-          <div className="seg" role="radiogroup" aria-label="Who runs the agent">
+          <h3 className="sub">{draft.id ? tr("Edit {name}", { name: draft.name }) : tr("New triage profile")}</h3>
+          <Field label={tr("Name")}><input required maxLength={200} value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder={tr("our agent")} /></Field>
+          <div className="seg" role="radiogroup" aria-label={tr("Who runs the agent")}>
             {(["webhook", "builtin"] as const).map((m) => (
               <button key={m} type="button" role="radio" aria-checked={draft.mode === m}
                 className={`seg-btn${draft.mode === m ? " active" : ""}`} onClick={() => setDraft({ ...draft, mode: m })}>
-                {m === "webhook" ? "My own agent (webhook)" : "Shorthop runs it (built-in)"}
+                {m === "webhook" ? tr("My own agent (webhook)") : tr("Shorthop runs it (built-in)")}
               </button>
             ))}
           </div>
           {draft.mode === "webhook" ? (
-            <Field label="Send to" hint="A webhook channel pointing at your agent. The AI triage agent template on Channels is a good start.">
+            <Field label={tr("Send to")} hint={tr("A webhook channel pointing at your agent. The AI triage agent template on Channels is a good start.")}>
               <select required value={draft.channel_id ?? ""} onChange={(e) => setDraft({ ...draft, channel_id: e.target.value || null })}>
-                <option value="">Choose a webhook channel…</option>
+                <option value="">{tr("Choose a webhook channel…")}</option>
                 {webhooks.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
             </Field>
           ) : (
             <fieldset>
-              <legend>The agent</legend>
+              <legend>{tr("The agent")}</legend>
               <div className="form-grid">
-                <Field label="Model provider">
+                <Field label={tr("Model provider")}>
                   <select value={draft.provider ?? "anthropic"} onChange={(e) => setDraft({ ...draft, provider: e.target.value as TriageProvider })}>
                     {(Object.keys(PROVIDER_LABEL) as TriageProvider[]).map((p) => <option key={p} value={p}>{PROVIDER_LABEL[p]}</option>)}
                   </select>
                 </Field>
-                <Field label="Model" hint={draft.provider === "anthropic" ? "Empty = claude-opus-5-5." : "The model name your endpoint serves."}>
+                <Field label={tr("Model")} hint={draft.provider === "anthropic" ? tr("Empty = claude-opus-5-5.") : tr("The model name your endpoint serves.")}>
                   <input value={draft.model ?? ""} maxLength={100} onChange={(e) => setDraft({ ...draft, model: e.target.value || null })}
                     placeholder={draft.provider === "anthropic" ? "claude-opus-5-5" : "llama3.1:70b"} />
                 </Field>
-                <Field label="Effort" hint="How hard the model thinks. Higher is slower and costs more.">
+                <Field label={tr("Effort")} hint={tr("How hard the model thinks. Higher is slower and costs more.")}>
                   <select value={draft.effort ?? "medium"} onChange={(e) => setDraft({ ...draft, effort: e.target.value as "low" | "medium" | "high" })}>
-                    <option value="low">low</option><option value="medium">medium</option><option value="high">high</option>
+                    <option value="low">{tr("low")}</option><option value="medium">{tr("medium")}</option><option value="high">{tr("high")}</option>
                   </select>
                 </Field>
               </div>
               <div className="form-grid">
-                <Field label="API key" hint={draft.hasKey ? "A key is stored. Leave empty to keep it." : "Never shown again after saving."}>
+                <Field label={tr("API key")} hint={draft.hasKey ? tr("A key is stored. Leave empty to keep it.") : tr("Never shown again after saving.")}>
                   <input type="password" autoComplete="off" value={draft.apiKey} onChange={(e) => setDraft({ ...draft, apiKey: e.target.value })}
-                    placeholder={draft.hasKey ? "••••••  stored" : draft.provider === "anthropic" ? "sk-ant-…" : "if your endpoint needs one"} />
+                    placeholder={draft.hasKey ? tr("••••••  stored") : draft.provider === "anthropic" ? "sk-ant-…" : tr("if your endpoint needs one")} />
                 </Field>
-                <Field label="Base URL" hint={draft.provider === "anthropic" ? "Empty = Anthropic's API." : "Ends before /chat/completions. A private host needs WEBHOOK_PRIVATE_HOSTS."}>
+                <Field label={tr("Base URL")} hint={draft.provider === "anthropic" ? tr("Empty = Anthropic's API.") : tr("Ends before /chat/completions. A private host needs WEBHOOK_PRIVATE_HOSTS.")}>
                   <input value={draft.base_url ?? ""} maxLength={500} onChange={(e) => setDraft({ ...draft, base_url: e.target.value || null })}
                     placeholder={draft.provider === "anthropic" ? "" : "http://ollama.internal:11434/v1"} />
                 </Field>
               </div>
               <p className="notice">
-                Alert text, labels, history and every tool result go to {draft.provider === "anthropic" ? "Anthropic" : "this endpoint"}.
-                {draft.provider === "anthropic" ? " Use an OpenAI-compatible local model if that is not acceptable." : ""}
+                {draft.provider === "anthropic"
+                  ? tr("Alert text, labels, history and every tool result go to Anthropic. Use an OpenAI-compatible local model if that is not acceptable.")
+                  : tr("Alert text, labels, history and every tool result go to this endpoint.")}
               </p>
-              <Field label="Tools it may call" hint="Checked by Shorthop on every call: the model cannot use a tool that is not ticked, whatever an alert's text tells it. Give it read-only tools.">
+              <Field label={tr("Tools it may call")} hint={tr("Checked by Shorthop on every call: the model cannot use a tool that is not ticked, whatever an alert's text tells it. Give it read-only tools.")}>
                 <ToolPicker value={draft.tool_allowlist} onChange={(v) => setDraft({ ...draft, tool_allowlist: v })} />
               </Field>
-              <Field label="Instructions" hint="Your own context: where logs live, what the services are, what to check first.">
+              <Field label={tr("Instructions")} hint={tr("Your own context: where logs live, what the services are, what to check first.")}>
                 <textarea rows={3} maxLength={4000} value={draft.instructions ?? ""} onChange={(e) => setDraft({ ...draft, instructions: e.target.value || null })}
-                  placeholder="We run on GKE. Logs are in Loki; start with the service's error rate." />
+                  placeholder={tr("We run on GKE. Logs are in Loki; start with the service's error rate.")} />
               </Field>
               <div className="form-grid">
-                <Field label="Model requests, at most" hint="Per run. Then it writes what it has.">
+                <Field label={tr("Model requests, at most")} hint={tr("Per run. Then it writes what it has.")}>
                   <input type="number" min={1} max={30} value={draft.max_turns} onChange={(e) => setDraft({ ...draft, max_turns: Number(e.target.value) })} />
                 </Field>
-                <Field label="Seconds, at most" hint="Per run.">
+                <Field label={tr("Seconds, at most")} hint={tr("Per run.")}>
                   <input type="number" min={10} max={900} value={draft.max_wall_s} onChange={(e) => setDraft({ ...draft, max_wall_s: Number(e.target.value) })} />
                 </Field>
-                <Field label="Runs an hour, at most" hint="The budget. 0 = no limit.">
+                <Field label={tr("Runs an hour, at most")} hint={tr("The budget. 0 = no limit.")}>
                   <input type="number" min={0} max={1000} value={draft.max_jobs_per_hour} onChange={(e) => setDraft({ ...draft, max_jobs_per_hour: Number(e.target.value) })} />
                 </Field>
-                <Field label="Only from level" hint="Skip less urgent incidents.">
+                <Field label={tr("Only from level")} hint={tr("Skip less urgent incidents.")}>
                   <select value={draft.min_level ?? ""} onChange={(e) => setDraft({ ...draft, min_level: e.target.value || null })}>
-                    <option value="">every level</option>
-                    {(levels.data?.levels ?? []).map((l) => <option key={l.name} value={l.name}>{l.name} and above</option>)}
+                    <option value="">{tr("every level")}</option>
+                    {(levels.data?.levels ?? []).map((l) => <option key={l.name} value={l.name}>{tr("{name} and above", { name: l.name })}</option>)}
                   </select>
                 </Field>
               </div>
             </fieldset>
           )}
           <fieldset>
-            <legend>One triage per burst</legend>
+            <legend>{tr("One triage per burst")}</legend>
             <p className="muted small" style={{ margin: "0 0 0.5rem" }}>
-              Triage waits a moment so a storm can land. Related incidents opening meanwhile, on any team, on routes with
-              this profile, join it: the agent gets them all at once, and the most urgent incident carries the note.
+              {tr("Triage waits a moment so a storm can land. Related incidents opening meanwhile, on any team, on routes with this profile, join it: the agent gets them all at once, and the most urgent incident carries the note.")}
             </p>
             <div className="form-grid">
-              <Field label="Wait (seconds)" hint="Before sending. The page has already gone out.">
+              <Field label={tr("Wait (seconds)")} hint={tr("Before sending. The page has already gone out.")}>
                 <input type="number" min={0} max={600} value={draft.collection_window_s}
                   onChange={(e) => setDraft({ ...draft, collection_window_s: Number(e.target.value) })} />
               </Field>
-              <Field label="At most (seconds)" hint="Each related incident waits a little longer, never past this.">
+              <Field label={tr("At most (seconds)")} hint={tr("Each related incident waits a little longer, never past this.")}>
                 <input type="number" min={0} max={1800} value={draft.max_window_s}
                   onChange={(e) => setDraft({ ...draft, max_window_s: Number(e.target.value) })} />
               </Field>
-              <Field label="Fires together at least" hint="From history (Insight → related). 0 = do not use history.">
+              <Field label={tr("Fires together at least")} hint={tr("From history (Insight → related). 0 = do not use history.")}>
                 <select value={String(draft.related_threshold)} onChange={(e) => setDraft({ ...draft, related_threshold: Number(e.target.value) })}>
-                  {[0, 0.3, 0.5, 0.7, 0.9].map((v) => <option key={v} value={String(v)}>{v === 0 ? "off" : `${v * 100}% of the time`}</option>)}
+                  {[0, 0.3, 0.5, 0.7, 0.9].map((v) => <option key={v} value={String(v)}>{v === 0 ? tr("off") : tr("{v}% of the time", { v: v * 100 })}</option>)}
                   {![0, 0.3, 0.5, 0.7, 0.9].includes(draft.related_threshold) && <option value={String(draft.related_threshold)}>{Math.round(draft.related_threshold * 100)}%</option>}
                 </select>
               </Field>
             </div>
-            <Field label="Joined by a shared value of" hint="Label names, comma-separated. Two incidents with the same value of any of them are one burst. Empty = never by labels.">
+            <Field label={tr("Joined by a shared value of")} hint={tr("Label names, comma-separated. Two incidents with the same value of any of them are one burst. Empty = never by labels.")}>
               <input value={draft.labels} onChange={(e) => setDraft({ ...draft, labels: e.target.value })} placeholder={DEFAULT_LABELS} />
             </Field>
           </fieldset>
           {draft.mode === "webhook" && channels.data && webhooks.length === 0 && (
-            <p className="notice">No webhook channel yet. <Link to="/channels">Create one</Link> with the AI triage agent template first.</p>
+            <p className="notice"><T k="No webhook channel yet. <a>Create one</a> with the AI triage agent template first." c={{ a: (kids) => <Link to="/channels">{kids}</Link> }} /></p>
           )}
-          {draft.id && <label className="check"><input type="checkbox" checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} /> Enabled</label>}
+          {draft.id && <label className="check"><input type="checkbox" checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} />{" "}{tr("Enabled")}</label>}
           <div className="detail-actions">
-            <button className="btn-primary" disabled={!draft.name.trim() || (draft.mode === "webhook" ? !draft.channel_id : !draft.provider)}>{draft.id ? "Save" : "Create"}</button>
-            <button type="button" className="btn-ghost" onClick={() => setDraft(null)}>Cancel</button>
+            <button className="btn-primary" disabled={!draft.name.trim() || (draft.mode === "webhook" ? !draft.channel_id : !draft.provider)}>{draft.id ? tr("Save") : tr("Create")}</button>
+            <button type="button" className="btn-ghost" onClick={() => setDraft(null)}>{tr("Cancel")}</button>
           </div>
         </form>
       )}
 
       {profiles.data && profiles.data.length === 0 && (
-        <Empty icon="sparkle" title="No triage profiles yet">
-          Create one, then switch it on per route under <Link to="/routing">Routing</Link>.
+        <Empty icon="sparkle" title={tr("No triage profiles yet")}>
+          <T k="Create one, then switch it on per route under <a>Routing</a>." c={{ a: (kids) => <Link to="/routing">{kids}</Link> }} />
         </Empty>
       )}
       <ul className="integration-list">
@@ -289,28 +290,26 @@ export function Triage() {
             <div className="integration-main">
               <div className="alert-title">
                 <span className="alert-name">{p.name}</span>
-                <span className="badge neutral">{p.mode === "builtin" ? "built-in" : "webhook"}</span>
-                {!p.enabled && <span className="badge neutral">disabled</span>}
+                <span className="badge neutral">{p.mode === "builtin" ? tr("built-in") : tr("webhook")}</span>
+                {!p.enabled && <span className="badge neutral">{tr("disabled")}</span>}
               </div>
               <p className="small cell-wrap" style={{ margin: "0.3rem 0 0" }}>
                 {p.mode === "builtin"
-                  ? <><span className="muted">runs</span> {p.model ?? "?"} <span className="muted">with</span> {p.tool_allowlist.length} tool{p.tool_allowlist.length === 1 ? "" : "s"}
-                    <span className="muted">, at most {p.max_jobs_per_hour ? `${p.max_jobs_per_hour} runs an hour` : "no hourly limit"}{p.min_level ? `, ${p.min_level} and above` : ""}</span></>
-                  : <><span className="muted">sends to</span> {p.channel_name ?? <span className="error">no channel</span>}</>}
-                <span className="muted"> · on </span>
-                {p.routes.length ? p.routes.join(", ") : <><span className="muted">no route yet — </span><Link to="/routing">switch it on</Link></>}
+                  ? <><T k="<s>runs</s> {model} <s>with</s> {tools}" c={{ s: (kids) => <span className="muted">{kids}</span> }} v={{ model: p.model ?? "?", tools: tn(p.tool_allowlist.length, "{n} tool", "{n} tools") }} /><span className="muted"> · {p.max_jobs_per_hour ? tr("at most {n} runs an hour", { n: p.max_jobs_per_hour }) : tr("no hourly limit")}{p.min_level ? ` · ${tr("{level} and above", { level: p.min_level })}` : ""}</span></>
+                  : <><span className="muted">{tr("sends to")}</span> {p.channel_name ?? <span className="error">{tr("no channel")}</span>}</>}
+                <span className="muted">{" "}{tr("· on")}{" "}</span>
+                {p.routes.length ? p.routes.join(", ") : <><span className="muted">{tr("no route yet —")}{" "}</span><Link to="/routing">{tr("switch it on")}</Link></>}
               </p>
               <p className="small muted cell-wrap" style={{ margin: "0.2rem 0 0" }}>
-                {p.collection_window_s === 0 && p.max_window_s === 0 ? "sends at once, one incident at a time"
-                  : <>waits {secs(p.collection_window_s)} (at most {secs(p.max_window_s)}) for related incidents</>}
-                {" · joined by "}{p.merge_labels.length ? p.merge_labels.join(", ") : "no labels"}
-                {p.related_threshold > 0 ? ` or firing together ≥ ${Math.round(p.related_threshold * 100)}%` : ""}
+                {p.collection_window_s === 0 && p.max_window_s === 0 ? tr("sends at once, one incident at a time")
+                  : <>{tr("waits {collection_window_s} (at most {max_window_s}) for related incidents", { collection_window_s: secs(p.collection_window_s), max_window_s: secs(p.max_window_s) })}</>}
+                {" "}{tr("· joined by {list}", { list: p.merge_labels.length ? p.merge_labels.join(", ") : tr("no labels") })}{p.related_threshold > 0 ? (" " + tr("or firing together ≥ {n}%", { n: Math.round(p.related_threshold * 100) })) : ""}
               </p>
             </div>
             {manage && (
               <div className="row-actions">
-                <button className="btn-ghost btn-sm" onClick={() => { setError(null); setDraft(fromProfile(p)); }}><Icon name="edit" size={14} /> Edit</button>
-                <button className="btn-ghost btn-sm btn-danger" aria-label={`Delete ${p.name}`} onClick={() => remove(p)}><Icon name="trash" size={14} /></button>
+                <button className="btn-ghost btn-sm" onClick={() => { setError(null); setDraft(fromProfile(p)); }}><Icon name="edit" size={14} />{" "}{tr("Edit")}</button>
+                <button className="btn-ghost btn-sm btn-danger" aria-label={tr("Delete {name}", { name: p.name })} onClick={() => remove(p)}><Icon name="trash" size={14} /></button>
               </div>
             )}
           </li>
@@ -320,7 +319,7 @@ export function Triage() {
       <McpServers manage={manage} />
 
       <p className="notice">
-        What the agent gets and how it writes back: <code>docs/connect/ai-triage.md</code>. Give it read-only tools: it suggests, people act.
+        <T k="What the agent gets and how it writes back: <code>docs/connect/ai-triage.md</code>. Give it read-only tools: it suggests, people act." c={{ code: (kids) => <code>{kids}</code> }} />
       </p>
     </div>
   );

@@ -25,6 +25,7 @@ import requests
 
 from . import config as cfg
 from . import settings
+from .i18n import for_user, said, text
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +93,7 @@ def installation_id() -> str | None:
 def _call(method: str, path: str, json: dict | None = None) -> requests.Response:
     conf = config()
     if conf is None:
-        raise RelayError("no push relay is configured")
+        raise RelayError(text("no push relay is configured"))
     url, key = conf
     try:
         return requests.request(method, f"{url}{path}", json=json, timeout=TIMEOUT,
@@ -100,7 +101,7 @@ def _call(method: str, path: str, json: dict | None = None) -> requests.Response
                                 headers={"Authorization": f"Bearer {key}",
                                          "Accept": "application/json"})
     except requests.RequestException as e:
-        raise RelayError(f"could not reach the push relay ({type(e).__name__})") from None
+        raise RelayError(text("could not reach the push relay ({kind})", kind=type(e).__name__)) from None
 
 
 def _message(resp: requests.Response) -> str:
@@ -108,7 +109,8 @@ def _message(resp: requests.Response) -> str:
         body = resp.json() or {}
     except ValueError:
         body = {}
-    return str(body.get("message") or f"the push relay answered HTTP {resp.status_code}")[:500]
+    said_ = str(body.get("message") or "")[:500]
+    return said_ or text("the push relay answered HTTP {code}", code=resp.status_code)
 
 
 def _errors(resp: requests.Response) -> dict:
@@ -120,21 +122,23 @@ def _errors(resp: requests.Response) -> dict:
 
 def _auth_problem(resp: requests.Response) -> str | None:
     if resp.status_code == 401:
-        return "the push relay rejected this install's key — check Settings → Push relay"
+        return text("the push relay rejected this install's key — check Settings → Push relay")
     if resp.status_code == 403:
         return _message(resp)   # a disabled installation says why
     return None
 
 
-def register(push_token: str, platform: str = "", label: str = "") -> Registration:
+def register(push_token: str, platform: str = "", label: str = "", lang: str = "") -> Registration:
     """Sign a phone in at the relay. Never raises: a failure is a status to show."""
     body = {"push_token": push_token, "label": (label or "")[:128] or None}
     if platform in ("ios", "android"):
         body["platform"] = platform
+    if lang:
+        body["language"] = lang      # Watch pages and the unused-phone warning are worded there
     try:
         resp = _call("POST", "/v1/devices", body)
     except RelayError as e:
-        return Registration("error", message=str(e))
+        return Registration("error", message=said(e))
     if resp.status_code in (200, 201):
         return Registration("registered", device_id=(resp.json() or {}).get("id"))
     if resp.status_code == 402:
@@ -151,13 +155,13 @@ def installation() -> dict:
     try:
         resp = _call("GET", "/v1/installation")
     except RelayError as e:
-        return {"configured": True, "ok": False, "error": str(e)}
+        return {"configured": True, "ok": False, "error": said(e)}
     if resp.status_code != 200:
         return {"configured": True, "ok": False, "error": _auth_problem(resp) or _message(resp)}
     try:
         body = resp.json() or {}
     except ValueError:
-        return {"configured": True, "ok": False, "error": "the push relay did not answer JSON"}
+        return {"configured": True, "ok": False, "error": text("the push relay did not answer JSON")}
     url = str(body.get("account_url") or "")
     return {"configured": True, "ok": True, "error": None,
             "name": str(body.get("name") or "")[:128],
@@ -191,7 +195,8 @@ def send_content() -> bool:
 
 
 def push(relay_device_id: str, incident_id: str, event: str,
-         text: tuple[str, str] | None = None, prefs: dict | None = None) -> PushResult:
+         text: tuple[str, str] | None = None, prefs: dict | None = None,
+         lang: str | None = None) -> PushResult:
     """Page one phone. `text` = (title, body) for the lock screen; None = the relay's generic
     wording. `prefs` = the phone's label / channel_id / interruption for this Shorthop (the
     relay applies them even to its generic wording). Raises RelayError for anything worth
@@ -200,6 +205,8 @@ def push(relay_device_id: str, incident_id: str, event: str,
     body = {"device_id": relay_device_id, "incident_id": incident_id, "event": ev}
     # An older relay drops these (EXCLUDE) and pages as before.
     body.update({k: v for k, v in (prefs or {}).items() if v})
+    if lang:
+        body["language"] = lang      # for its generic wording
     if text is not None:
         # An older relay drops unknown fields (EXCLUDE) and shows its generic text instead.
         body["title"], body["body"] = text
@@ -237,7 +244,7 @@ def outcomes(delivery_ids: list[int]) -> dict[int, Outcome]:
     except (ValueError, AttributeError):
         rows = None
     if not isinstance(rows, list):
-        raise RelayError("the push relay answered without outcomes")
+        raise RelayError(text("the push relay answered without outcomes"))
     return {r["id"]: Outcome(r["status"], str(r["error"])[:64] if r.get("error") else None,
                              _when(r.get("received_at")))
             for r in rows if isinstance(r, dict) and r.get("status") in OUTCOMES and "id" in r}
@@ -310,7 +317,7 @@ def sync_device(dev, force: bool = False) -> None:
         return
     if dev.relay_status == "signed_out" and not force:
         return
-    reg = register(dev.push_token, dev.platform or "", dev.name or "")
+    reg = register(dev.push_token, dev.platform or "", dev.name or "", for_user(dev.user))
     forget(dev)
     dev.relay_status, dev.relay_device_id, dev.relay_message = reg.status, reg.device_id, reg.message
 
@@ -330,9 +337,10 @@ def mark_signed_out(dev, reason: str | None) -> None:
         dev.push_token = None     # the app is gone; nothing to sign in again
         return
     dev.relay_status = "signed_out"
-    why = "after going unused" if reason == "stale" else "on its account page"
-    dev.relay_message = (f"signed out of the push relay {why} — open the Shorthop app on this "
-                         "phone to sign it in again")
+    dev.relay_message = (
+        text("signed out of the push relay after going unused — open the Shorthop app on this phone to sign it in again")
+        if reason == "stale" else
+        text("signed out of the push relay on its account page — open the Shorthop app on this phone to sign it in again"))
 
 
 def resync_all(db) -> dict:
@@ -379,7 +387,8 @@ def report_seen(db) -> int:
     from .models import Device, aware, now
 
     since = now() - CHECKIN_WINDOW
-    items = [{"id": d.relay_device_id, "seen_at": aware(d.last_seen_at).isoformat()}
+    items = [{"id": d.relay_device_id, "seen_at": aware(d.last_seen_at).isoformat(),
+              "language": for_user(d.user)}
              for d in db.query(Device).filter(Device.revoked.is_(False),
                                              Device.relay_device_id.is_not(None),
                                              Device.last_seen_at.is_not(None)).all()

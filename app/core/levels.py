@@ -16,6 +16,7 @@ Where an incident's level comes from, in this order:
 None when nothing matches — an incident is never given a level nobody chose or derived.
 """
 import re
+from ..i18n import text
 
 LEVEL_LABEL = "level"
 MAX_LEVELS = 10
@@ -34,22 +35,22 @@ class LevelError(ValueError):
 
 def validate(levels) -> list[dict]:
     if not isinstance(levels, list) or not levels:
-        raise LevelError("at least one level")
+        raise LevelError(text("at least one level"))
     if len(levels) > MAX_LEVELS:
-        raise LevelError(f"at most {MAX_LEVELS} levels")
+        raise LevelError(text("at most {max} levels", max=MAX_LEVELS))
     out, seen = [], set()
     for i, lv in enumerate(levels, 1):
         if not isinstance(lv, dict):
-            raise LevelError(f"level #{i} must be an object")
+            raise LevelError(text("level #{n} must be an object", n=i))
         name = str(lv.get("name") or "").strip()
         if not _NAME.match(name):
-            raise LevelError(f"level #{i}: a short name — letters, digits, . _ - (e.g. P1, SEV2)")
+            raise LevelError(text("level #{n}: a short name — letters, digits, . _ - (e.g. P1, SEV2)", n=i))
         if name.lower() in seen:
-            raise LevelError(f"level {name} is listed twice")
+            raise LevelError(text("level {name} is listed twice", name=name))
         seen.add(name.lower())
         sev = str(lv.get("severity") or "").strip().lower()
         if not sev or len(sev) > 40 or not re.fullmatch(r"[a-z0-9_-]+", sev):
-            raise LevelError(f"level {name}: the severity it maps to (e.g. critical, warning)")
+            raise LevelError(text("level {name}: the severity it maps to (e.g. critical, warning)", name=name))
         desc = str(lv.get("description") or "").strip()[:200]
         out.append({"name": name, "severity": sev, "description": desc})
     return out

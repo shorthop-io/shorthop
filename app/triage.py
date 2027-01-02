@@ -43,6 +43,8 @@ from . import settings as st
 from .core import levels as lv
 from .core import triage_context as tc
 from .db import SessionLocal
+from . import i18n
+from .i18n import text
 from .models import Channel, Incident, Occurrence, Route, Team, TriageJob, TriageProfile, aware, now
 
 logger = logging.getLogger(__name__)
@@ -178,7 +180,7 @@ def _queue_update(db, inc: Incident, new: tc.IncView, profile: TriageProfile, le
         db.flush()
         row = TriageJob(incident_id=inc.id, profile_id=profile.id, profile_name=profile.name,
                         incident_ids=[inc.id], status="merged", merged_into_id=upd.id,
-                        why=f"{why}, after the first note (an update)", not_before=t, finished_at=t)
+                        why=text("{why}, after the first note (an update)", why=why), not_before=t, finished_at=t)
         db.add(row)
         JOBS.labels("merged").inc()
         return row
@@ -255,22 +257,22 @@ class _Skip(Exception):
 def _profile(db, job: TriageJob) -> TriageProfile:
     profile = db.get(TriageProfile, job.profile_id) if job.profile_id else None
     if profile is None:
-        raise _Skip("the triage profile was deleted before this job ran")
+        raise _Skip(text("the triage profile was deleted before this job ran"))
     if not profile.enabled:
-        raise _Skip(f"triage profile {profile.name} is switched off")
+        raise _Skip(text("triage profile {name} is switched off", name=profile.name))
     if profile.mode not in MODES:
-        raise delivery.DeliveryError(f"unsupported triage mode {profile.mode}")
+        raise delivery.DeliveryError(text("unsupported triage mode {mode}", mode=profile.mode))
     return profile
 
 
 def _channel(db, profile: TriageProfile) -> Channel:
     ch = db.get(Channel, profile.channel_id) if profile.channel_id else None
     if ch is None:
-        raise delivery.DeliveryError(f"triage profile {profile.name} has no channel")
+        raise delivery.DeliveryError(text("triage profile {name} has no channel", name=profile.name))
     if ch.kind != "webhook":
-        raise delivery.DeliveryError(f"channel {ch.name} is not a webhook channel")
+        raise delivery.DeliveryError(text("channel {name} is not a webhook channel", name=ch.name))
     if not ch.enabled:
-        raise _Skip(f"channel {ch.name} is switched off")
+        raise _Skip(text("channel {name} is switched off", name=ch.name))
     return ch
 
 
@@ -284,7 +286,7 @@ def _make_primary(db, job: TriageJob, primary: Incident) -> None:
     old = db.get(Incident, job.incident_id)
     if row is not None:
         row.incident_id = job.incident_id
-        row.why = f"opened first; #{primary.number} is more urgent, so it carries the triage"
+        row.why = text("opened first; #{n} is more urgent, so it carries the triage", n=primary.number)
     job.incident_id = primary.id
     if old is not None:
         logger.info("triage job %s: primary #%s → #%s", job.id, old.number, primary.number)
@@ -368,7 +370,7 @@ def _run_one(db, job: TriageJob, incidents) -> None:
         return
     except Exception:  # noqa: BLE001 — a bug must back off, not spin every tick
         logger.exception("triage job %s: unexpected error", job.id)
-        job.error = "unexpected error — see Shorthop's logs"
+        job.error = text("unexpected error — see Shorthop's logs")
         if job.attempts >= cfg.DELIVERY_MAX_ATTEMPTS:
             job.status, job.finished_at = "failed", now()
             JOBS.labels("failed").inc()
@@ -392,9 +394,13 @@ def _run_one(db, job: TriageJob, incidents) -> None:
     owner = db.get(Team, primary.team_id) if primary.team_id else None
     pointer = (f"part of a burst of {len(members)} incidents — triage is on #{primary.number}"
                + (f" (owned by {owner.name})" if owner else ""))
+    about = {"n": len(members), "number": primary.number}
+    burst = (text(":sparkles: Part of a burst of {n} incidents — triage is on #{number} (owned by {team})",
+                  **about, team=owner.name) if owner
+             else text(":sparkles: Part of a burst of {n} incidents — triage is on #{number}", **about))
     for m in others:
         incidents._incident_event(m, "triage", "shorthop", pointer)
-        incidents._slack(db, m, f":sparkles: {pointer[0].upper()}{pointer[1:]}")
+        incidents._slack(db, m, burst)
 
 
 # --- the built-in engine (P4) -------------------------------------------------------------
@@ -403,16 +409,16 @@ def _guard_builtin(db, job: TriageJob, profile: TriageProfile, primary: Incident
     """Reasons not to spend a model run: the kill switch, the profile's minimum level, its
     hourly budget. Each is a SKIP with the reason, never a silent nothing."""
     if not st.get("triage_builtin_enabled"):
-        raise _Skip("built-in triage is switched off (AI triage page)")
+        raise _Skip(text("built-in triage is switched off (AI triage page)"))
     if profile.min_level and lv.rank(levels, primary.level) > lv.rank(levels, profile.min_level):
-        raise _Skip(f"{primary.level or 'no level'} is below the profile's minimum {profile.min_level}")
+        raise _Skip(text("{value} is below the profile's minimum {min_level}", value=primary.level or text("no level"), min_level=profile.min_level))
     if profile.max_jobs_per_hour:
         since = now() - dt.timedelta(hours=1)
         used = db.scalar(select(func.count()).select_from(TriageJob).where(
             TriageJob.profile_id == profile.id, TriageJob.model.is_not(None),
             TriageJob.finished_at >= since)) or 0
         if used >= profile.max_jobs_per_hour:
-            raise _Skip(f"the profile's budget of {profile.max_jobs_per_hour} runs an hour is used up")
+            raise _Skip(text("the profile's budget of {max_jobs_per_hour} runs an hour is used up", max_jobs_per_hour=profile.max_jobs_per_hour))
 
 
 def _run_builtin(db, job: TriageJob, profile: TriageProfile, primary: Incident,
@@ -427,7 +433,7 @@ def _run_builtin(db, job: TriageJob, profile: TriageProfile, primary: Incident,
     if result.refused:
         # Not transient: trying again gets the same answer. Said, not retried.
         job.status, job.finished_at = "failed", now()
-        job.error = f"the model declined ({result.refused})"
+        job.error = i18n.text("the model declined ({why})", why=result.refused)
         JOBS.labels("failed").inc()
         incidents._incident_event(primary, "triage", "shorthop",
                                   f"triage by {profile.name}: the model declined ({result.refused})")
@@ -442,14 +448,15 @@ def _run_builtin(db, job: TriageJob, profile: TriageProfile, primary: Incident,
     RUNS_COST.inc(result.cost or 0)
 
 
-def _suggest(db, inc: Incident, actor: str, text: str, incidents) -> None:
+def _suggest(db, inc: Incident, actor: str, note: str, incidents) -> None:
     """incidents.add_note without its commit: the job's row lock is still held, and the note and
     the job's outcome are one transaction."""
     from .models import TimelineEvent
     targets = [o for o in inc.alerts if o.resolved_at is None] or list(inc.alerts)
     for occ in targets:
-        occ.events.append(TimelineEvent(kind="suggestion", actor=actor, detail=text[:4000]))
-    incidents._slack(db, inc, f":robot_face: Suggestion from {actor} (unverified): {text[:2900]}")
+        occ.events.append(TimelineEvent(kind="suggestion", actor=actor, detail=note[:4000]))
+    incidents._slack(db, inc, text(":robot_face: Suggestion from {who} (unverified): {text}",
+                                   who=actor, text=note[:2900]))
 
 
 def cost_stats(since: dt.datetime) -> dict:

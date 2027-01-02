@@ -36,6 +36,7 @@ import requests
 from flask import session, url_for
 
 from . import config as cfg
+from .i18n import text
 
 logger = logging.getLogger(__name__)
 
@@ -202,8 +203,7 @@ def discovery(p: Provider) -> dict:
         logger.exception("oidc discovery failed for %s", issuer)
         if hit:
             return hit[1]
-        raise SSOError("Could not reach the sign-in provider. Use the password sign-in "
-                       "below, or try again shortly.") from None
+        raise SSOError(text("Could not reach the sign-in provider. Use the password sign-in below, or try again shortly.")) from None
 
     with _lock:
         _discovery[issuer] = (now, doc)
@@ -227,7 +227,7 @@ def _signing_key(jwks_uri: str, kid: str | None) -> jwt.PyJWK:
     if key is not None:
         return key
     if hit and time.monotonic() - hit[0] < JWKS_MIN_REFETCH:
-        raise SSOError("Could not verify the sign-in provider's response.")
+        raise SSOError(text("Could not verify the sign-in provider's response."))
 
     try:
         ks = jwt.PyJWKSet.from_dict(_get_json(jwks_uri))
@@ -239,7 +239,7 @@ def _signing_key(jwks_uri: str, kid: str | None) -> jwt.PyJWK:
     key = find(ks)
     if key is None:
         logger.warning("oidc: no signing key for kid=%s at %s", kid, jwks_uri)
-        raise SSOError("Could not verify the sign-in provider's response.")
+        raise SSOError(text("Could not verify the sign-in provider's response."))
     return key
 
 
@@ -254,7 +254,7 @@ def begin(next_path: str = "") -> str:
     if the client secret ever leaks."""
     p = provider()
     if p is None:
-        raise SSOError("Single sign-on is not configured.")
+        raise SSOError(text("Single sign-on is not configured."))
     doc = discovery(p)
 
     verifier = _secrets.token_urlsafe(64)
@@ -312,25 +312,24 @@ def complete(args) -> tuple[str, str]:
 
     p = provider()
     if p is None:
-        raise SSOError("Single sign-on is not configured.")
+        raise SSOError(text("Single sign-on is not configured."))
 
     if args.get("error"):
         # access_denied is the ordinary "user clicked cancel", not an incident.
         logger.info("sso sign-in returned error=%s", args.get("error"))
-        raise SSOError("Sign-in was cancelled.")
+        raise SSOError(text("Sign-in was cancelled."))
 
     got_state = str(args.get("state", "") or "")
     if not state or not got_state or not hmac.compare_digest(state, got_state):
         logger.warning("sso callback state mismatch (session=%s, query=%s)",
                        bool(state), bool(got_state))
         raise SSOError(
-            "Sign-in could not be verified (the request did not match this browser "
-            "session). Please try again."
+            text("Sign-in could not be verified (the request did not match this browser session). Please try again.")
         )
 
     code = str(args.get("code", "") or "")
     if not code:
-        raise SSOError("The sign-in provider did not return an authorization code.")
+        raise SSOError(text("The sign-in provider did not return an authorization code."))
 
     doc = discovery(p)
     claims = _verify_id_token(p, doc, _exchange(p, doc, code, verifier,
@@ -338,20 +337,20 @@ def complete(args) -> tuple[str, str]:
 
     if not nonce or not hmac.compare_digest(str(claims.get("nonce", "") or ""), nonce):
         logger.warning("sso id_token nonce mismatch")
-        raise SSOError("Sign-in could not be verified. Please try again.")
+        raise SSOError(text("Sign-in could not be verified. Please try again."))
 
     # `True` only — some providers send the string "true", which we accept; anything else
     # (absent, false) is an address nobody proved they control.
     if claims.get("email_verified") not in (True, "true"):
-        raise SSOError("That account's email address is not verified.")
+        raise SSOError(text("That account's email address is not verified."))
 
     email = str(claims.get("email", "") or "").strip().lower()
     if "@" not in email:
-        raise SSOError("The sign-in provider did not return an email address.")
+        raise SSOError(text("The sign-in provider did not return an email address."))
 
     if p.allowed_domains and email.rsplit("@", 1)[-1] not in p.allowed_domains:
         logger.warning("sso sign-in refused for out-of-domain address")
-        raise SSOError("That email domain may not sign in to Shorthop.")
+        raise SSOError(text("That email domain may not sign in to Shorthop."))
 
     return email, next_path
 
@@ -377,14 +376,14 @@ def _exchange(p: Provider, doc: dict, code: str, verifier: str, redirect: str) -
                              timeout=HTTP_TIMEOUT, headers={"Accept": "application/json"})
     except requests.RequestException:
         logger.exception("sso token exchange: transport failure")
-        raise SSOError("Could not reach the sign-in provider to complete sign-in.") from None
+        raise SSOError(text("Could not reach the sign-in provider to complete sign-in.")) from None
 
     if resp.status_code != 200:
         # The body names the real cause (redirect_uri_mismatch, invalid_client, …) and is the
         # single most useful line when wiring this up — log it, never show it.
         logger.warning("sso token exchange failed: HTTP %s %s",
                        resp.status_code, resp.text[:500])
-        raise SSOError("The sign-in provider rejected the sign-in attempt.")
+        raise SSOError(text("The sign-in provider rejected the sign-in attempt."))
 
     try:
         raw = (resp.json() or {}).get("id_token", "")
@@ -392,7 +391,7 @@ def _exchange(p: Provider, doc: dict, code: str, verifier: str, redirect: str) -
         raw = ""
     if not raw:
         logger.warning("sso token response carried no id_token")
-        raise SSOError("The sign-in provider's response was incomplete.")
+        raise SSOError(text("The sign-in provider's response was incomplete."))
     return raw
 
 
@@ -422,4 +421,4 @@ def _verify_id_token(p: Provider, doc: dict, raw: str) -> dict:
         raise
     except Exception:  # noqa: BLE001 — any verification failure is one answer: refuse.
         logger.exception("sso id_token verification failed")
-        raise SSOError("Could not verify the sign-in provider's response.") from None
+        raise SSOError(text("Could not verify the sign-in provider's response.")) from None

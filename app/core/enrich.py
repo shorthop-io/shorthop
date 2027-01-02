@@ -20,6 +20,7 @@ import re
 from dataclasses import dataclass, field
 
 from . import matchers
+from ..i18n import said, text
 
 MAX_TEXT_PATTERN = 256
 MAX_SET_LABELS = 20
@@ -67,31 +68,31 @@ def validate_text(pattern, text_field) -> tuple[str | None, str | None]:
     if pattern is None:
         return None, None
     if len(pattern) > MAX_TEXT_PATTERN:
-        raise RuleError(f"text pattern longer than {MAX_TEXT_PATTERN} characters")
+        raise RuleError(text("text pattern longer than {max} characters", max=MAX_TEXT_PATTERN))
     try:
         _text_re(pattern)
     except re.error as e:
-        raise RuleError(f"text pattern is not a valid regex: {e}") from None
+        raise RuleError(text("text pattern is not a valid regex: {why}", why=said(e))) from None
     if text_field and not _LABEL_NAME.fullmatch(text_field):
-        raise RuleError(f"text field '{text_field}' is not a valid annotation name")
+        raise RuleError(text("text field '{text_field}' is not a valid annotation name", text_field=text_field))
     return pattern, text_field
 
 
 def validate_set_labels(value) -> dict[str, str]:
     if not isinstance(value, dict) or not value:
-        raise RuleError("set_labels: at least one label to set")
+        raise RuleError(text("set_labels: at least one label to set"))
     if len(value) > MAX_SET_LABELS:
-        raise RuleError(f"set_labels: at most {MAX_SET_LABELS}")
+        raise RuleError(text("set_labels: at most {max}", max=MAX_SET_LABELS))
     out = {}
     for k, v in value.items():
         k = str(k).strip()
         if not _LABEL_NAME.fullmatch(k):
-            raise RuleError(f"set_labels: '{k}' is not a valid label name")
+            raise RuleError(text("set_labels: '{k}' is not a valid label name", k=k))
         if k in PROTECTED_LABELS:
-            raise RuleError(f"set_labels: '{k}' cannot be changed by a rule")
+            raise RuleError(text("set_labels: '{k}' cannot be changed by a rule", k=k))
         v = str(v)
         if len(v) > 500 or "\n" in v or "\r" in v:
-            raise RuleError(f"set_labels: the value of '{k}' is too long or has a line break")
+            raise RuleError(text("set_labels: the value of '{k}' is too long or has a line break", k=k))
         out[k] = v
     return out
 
@@ -147,7 +148,7 @@ def trace(rules: list[RuleView], labels: dict[str, str], annotations: dict[str, 
     for r in sorted(rules, key=lambda r: (r.position, r.name)):
         if stopped:
             rows.append({"id": r.id, "name": r.name, "applied": False,
-                         "why": "not evaluated — an earlier rule has 'stop'", "set": {}})
+                         "why": text("not evaluated — an earlier rule has 'stop'"), "set": {}})
             continue
         ok, why = explain(r, current, annotations, integration_id)
         if ok:

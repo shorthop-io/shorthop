@@ -1,3 +1,4 @@
+import { locale, tr } from "./i18n";
 /** Time helpers.
  *
  *  ⚠️ Every timestamp goes through `parseTs`. The server emits zone-aware ISO from Postgres,
@@ -13,15 +14,18 @@ export function parseTs(s: string): Date {
 export function relative(s: string | null | undefined, now: number = Date.now()): string {
   if (!s) return "—";
   const diff = now - parseTs(s).getTime();
-  const future = diff < 0;
-  const sec = Math.abs(diff) / 1000;
-  let text: string;
+  const text = left(s, now);
+  return diff < 0 ? tr("in {text}", { text }) : tr("{text} ago", { text });
+}
+
+/** The distance to an instant with no direction: "20 min". For "silenced · 20 min left". */
+export function left(s: string, now: number = Date.now()): string {
+  const sec = Math.abs(now - parseTs(s).getTime()) / 1000;
   // Floored, not rounded: "2 h ago" beside "for 1 h 35 min" reads as a contradiction.
-  if (sec < 60) text = `${Math.floor(sec)} s`;
-  else if (sec < 3600) text = `${Math.floor(sec / 60)} min`;
-  else if (sec < 86400 * 2) text = `${Math.floor(sec / 3600)} h`;
-  else text = `${Math.floor(sec / 86400)} d`;
-  return future ? `in ${text}` : `${text} ago`;
+  if (sec < 60) return `${Math.floor(sec)} s`;
+  if (sec < 3600) return `${Math.floor(sec / 60)} min`;
+  if (sec < 86400 * 2) return `${Math.floor(sec / 3600)} h`;
+  return tr("{d} d", { d: Math.floor(sec / 86400) });
 }
 
 /** Duration between two instants, e.g. how long an alert fired. */
@@ -38,13 +42,13 @@ export function duration(from: string, to: string | null, now: number = Date.now
   }
   const d = Math.floor(sec / 86400);
   const h = Math.floor((sec % 86400) / 3600);
-  return h ? `${d} d ${h} h` : `${d} d`;
+  return h ? tr("{d} d {h} h", { d, h }) : tr("{d} d", { d });
 }
 
 /** Wall clock in the viewer's own locale and zone, e.g. "15 Oct, 20:18". */
 export function wall(s: string | null | undefined): string {
   if (!s) return "—";
-  return parseTs(s).toLocaleString(undefined, {
+  return parseTs(s).toLocaleString(locale(), {
     day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
   });
 }

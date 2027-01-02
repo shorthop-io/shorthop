@@ -12,7 +12,7 @@ from pathlib import Path
 from flask import Blueprint, Response, redirect, request, send_from_directory, url_for
 
 from . import config as cfg
-from . import oidc, ratelimit
+from . import i18n, oidc, ratelimit
 from .clientip import client_ip
 from .auth import begin_session, find_user_by_email, password_login, session_identity
 from .audit import record
@@ -32,9 +32,9 @@ def _safe_next(target: str) -> str:
     return "/"
 
 
-_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+_PAGE = """<!doctype html><html lang="{lang}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Shorthop · sign in</title>
+<title>Shorthop · {t_title}</title>
 <style>
 :root{{--bg:#f5f6f8;--card:#fff;--ink:#14181f;--muted:#5b6472;--accent:#1f6f66;--err:#a3271d;--line:#dfe3e8}}
 @media (prefers-color-scheme:dark){{:root{{--bg:#0f1216;--card:#171b21;--ink:#e7eaee;--muted:#9aa3ae;--accent:#4fb3a6;--err:#ff8b80;--line:#2a3039}}}}
@@ -49,33 +49,50 @@ input{{width:100%;box-sizing:border-box;padding:9px;border:1px solid var(--line)
 details{{margin-top:20px}}summary{{color:var(--muted);cursor:pointer;font-size:.9rem}}
 .err{{color:var(--err);margin:0 0 14px}}
 </style></head><body><main>
-<h1>Shorthop</h1><p>Alerts and on-call.</p>
+<h1>Shorthop</h1><p>{t_what}</p>
 {error}{sso}
-<details{open}><summary>Sign in with a password (break-glass)</summary>
+<details{open}><summary>{t_password_door}</summary>
 <form method="post" action="{action}">
-<label for="email">Email</label><input id="email" name="email" type="email" autocomplete="username" required>
-<label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required>
+<label for="email">{t_email}</label><input id="email" name="email" type="email" autocomplete="username" required>
+<label for="password">{t_password}</label><input id="password" name="password" type="password" autocomplete="current-password" required>
 <input type="hidden" name="next" value="{next}">
-<button type="submit" style="margin-top:14px">Sign in</button></form></details>
+<button type="submit" style="margin-top:14px">{t_sign_in}</button></form></details>
 </main></body></html>"""
 
 
+def _sso_label(lang: str, label: str) -> str:
+    """Our own "Sign in with Google" in the reader's language; a label an admin wrote stays."""
+    head = "Sign in with "
+    if cfg.OIDC_BUTTON_LABEL or not label.startswith(head):
+        return label
+    return i18n.tr(lang, "Sign in with {name}", name=label[len(head):])
+
+
 def _login_page(error: str = "", next_path: str = "/") -> Response:
+    lang = i18n.of_request()
     sso = ""
     p = oidc.provider()
     if p is not None:
         sso = (f'<a class="btn" href="{escape(url_for(oidc.login_endpoint(), next=next_path))}">'
-               f"{escape(p.label)}</a>")
+               f"{escape(_sso_label(lang, p.label))}</a>")
     html = _PAGE.format(
         # OX Agent: Cross-Site Scripting prevented — every interpolated value is HTML-escaped
         error=f'<p class="err" role="alert">{escape(error)}</p>' if error else "",
         sso=sso,
+        lang=lang,
+        t_title=escape(i18n.tr(lang, "sign in")),
+        t_what=escape(i18n.tr(lang, "Alerts and on-call.")),
+        t_password_door=escape(i18n.tr(lang, "Sign in with a password (break-glass)")),
+        t_email=escape(i18n.tr(lang, "Email")),
+        t_password=escape(i18n.tr(lang, "Password")),
+        t_sign_in=escape(i18n.tr(lang, "Sign in")),
         open=" open" if not sso or error else "",
         action=url_for("web.login"),
         next=escape(next_path),
     )
     resp = Response(html, mimetype="text/html")
     resp.headers["Cache-Control"] = "no-store"
+    resp.headers["Vary"] = "Accept-Language"
     return resp
 
 
@@ -97,7 +114,7 @@ def login():
     if (ratelimit.count("login_ip", addr, _LOGIN_WINDOW) >= cfg.LOGIN_FAILURES_PER_IP
             or ratelimit.count("login_email", key_email, _LOGIN_WINDOW) >= cfg.LOGIN_FAILURES_PER_EMAIL):
         record(key_email, "login.password", status="error", detail="rate limited")
-        return _login_page("Too many failed sign-ins — wait 15 minutes and try again.",
+        return _login_page(i18n.tr(i18n.of_request(), "Too many failed sign-ins — wait 15 minutes and try again."),
                            next_path), 429
     user = password_login(email, request.form.get("password", ""))
     if user is None:
@@ -105,7 +122,7 @@ def login():
         ratelimit.hit("login_email", key_email, cfg.LOGIN_FAILURES_PER_EMAIL, _LOGIN_WINDOW)
         record(key_email, "login.password", status="error")
         # One message for unknown user, wrong password and disabled account alike.
-        return _login_page("Wrong email or password.", next_path), 401
+        return _login_page(i18n.tr(i18n.of_request(), "Wrong email or password."), next_path), 401
     record(user.email, "login.password")
     return redirect(next_path)
 
@@ -116,7 +133,7 @@ def _sso_begin():
     try:
         return redirect(oidc.begin(_safe_next(request.args.get("next", "/"))))
     except oidc.SSOError as e:
-        return _login_page(str(e)), 503
+        return _login_page(i18n.say(i18n.of_request(), i18n.said(e))), 503
 
 
 def _sso_finish():
@@ -125,11 +142,12 @@ def _sso_finish():
     try:
         email, next_path = oidc.complete(request.args)
     except oidc.SSOError as e:
-        return _login_page(str(e)), 400
+        return _login_page(i18n.say(i18n.of_request(), i18n.said(e))), 400
     user = find_user_by_email(email)
     if user is None:
         record(email, action, status="error", detail="no such user")
-        return _login_page(f"{email} has no Shorthop account. Ask an admin to invite you."), 403
+        return _login_page(i18n.tr(
+            i18n.of_request(), "{email} has no Shorthop account. Ask an admin to invite you.", email=email)), 403
     begin_session(user)
     record(user.email, action)
     return redirect(_safe_next(next_path))

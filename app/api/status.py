@@ -22,15 +22,16 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
-from .. import relay, status, status_publish
+from .. import i18n, relay, status, status_publish
 from ..audit import record
 from ..auth import require
 from ..core import matchers
 from ..core import status as core
 from ..db import SessionLocal
 from ..models import StatusComponent, StatusEventComponent, StatusPage, StatusSource, now
-from .schemas import _In
+from .schemas import _In, Said
 from .status_events import EventSchema
+from ..i18n import said, text, thing
 
 blp = Blueprint("status", __name__, url_prefix="/api/v1",
                 description="Status components and their observed state")
@@ -41,13 +42,13 @@ MAX_SOURCES = 20
 
 def _text(v: str) -> None:
     if not v.strip():
-        raise validate.ValidationError("must not be blank")
+        raise validate.ValidationError(text("must not be blank"))
 
 
 class ReasonSchema(Schema):
     source_id = fields.Str(allow_none=True)
     state = fields.Str()
-    text = fields.Str()
+    text = Said()
     since = fields.Str(allow_none=True)
     alert_id = fields.Str(allow_none=True)
 
@@ -78,6 +79,7 @@ class ComponentSchema(Schema):
 class PageSchema(Schema):
     id = fields.Str()
     name = fields.Str()
+    language = fields.Str()   # of the public page
     # The worst component; null while the page is empty.
     state = fields.Str(allow_none=True)
     components = fields.List(fields.Nested(ComponentSchema))
@@ -87,7 +89,7 @@ class PageSchema(Schema):
     # The newest version is not out yet (or the page is not down yet), and why if it failed.
     sending = fields.Function(lambda p: p.revision != p.sent_revision)
     withdrawing = fields.Function(status_publish.withdrawing)
-    send_error = fields.Str(allow_none=True)
+    send_error = Said(allow_none=True)
     confirmed_at = fields.DateTime(allow_none=True)
     # Open events and the last 90 days, open ones first.
     events = fields.List(fields.Nested(EventSchema))
@@ -99,11 +101,13 @@ class StatusSchema(Schema):
     silent_integrations = fields.List(fields.Str())
 
 
-SLUG = validate.Regexp(core.SLUG, error="3 to 40 lower-case letters, digits and dashes")
+SLUG = validate.Regexp(core.SLUG, error=text("3 to 40 lower-case letters, digits and dashes"))
 
 
 class PageInSchema(_In):
     name = fields.Str(required=True, validate=[validate.Length(min=1, max=120), _text])
+    # The public page's fixed words. Left out: unchanged; on a new page, the installation's default.
+    language = fields.Str(load_default=None, allow_none=True, validate=validate.OneOf(i18n.LANGUAGES))
 
 
 class NewPageSchema(PageInSchema):
@@ -144,7 +148,7 @@ class ComponentOrderSchema(_In):
 def _get(model, obj_id, what):
     row = db.get(model, obj_id)
     if row is None:
-        abort(404, message=f"{what} not found")
+        abort(404, message=text("{what} not found", what=thing(what)))
     return row
 
 
@@ -176,7 +180,7 @@ def _commit_page() -> None:
         db.commit()
     except IntegrityError:
         db.rollback()
-        abort(409, message="a page with that name already exists")
+        abort(409, message=text("a page with that name already exists"))
 
 
 def _set_sources(row: StatusComponent, wanted: list[dict]) -> bool:
@@ -191,10 +195,10 @@ def _set_sources(row: StatusComponent, wanted: list[dict]) -> bool:
                 # Matching everything is refused: every component would fail with any alert.
                 src.matchers = matchers.validate(s["matchers"])
             except matchers.MatcherError as e:
-                abort(422, message=f"source {i + 1}: {e}")
+                abort(422, message=text("source {value}: {why}", value=i + 1, why=said(e)))
         else:
             if not s["watch_check_id"]:
-                abort(422, message=f"source {i + 1}: choose a Watch check")
+                abort(422, message=text("source {value}: choose a Watch check", value=i + 1))
             src.watch_check_id = s["watch_check_id"]
             src.watch_seen, src.watch_seen_at = seen.get(src.watch_check_id, (None, None))
             ask = ask or src.watch_seen is None
@@ -230,7 +234,7 @@ def get_hosting():
     try:
         url = relay.status_pages_url()
     except relay.RelayError as e:
-        return {"url": None, "problem": str(e)}
+        return {"url": None, "problem": i18n.say(i18n.of_reader(), said(e))}
     return {"url": url, "problem": None if url else "this push relay does not host status pages yet"}
 
 
@@ -239,7 +243,8 @@ def get_hosting():
 @blp.arguments(NewPageSchema)
 @blp.response(201, PageSchema)
 def create_page(payload):
-    row = StatusPage(name=payload["name"].strip(), slug=payload["slug"])
+    row = StatusPage(name=payload["name"].strip(), slug=payload["slug"],
+                     language=payload["language"] or i18n.default())
     db.add(row)
     _commit_page()
     record(g.identity.name, "status_page.create", target=row.name)
@@ -253,11 +258,12 @@ def create_page(payload):
 def update_page(payload, page_id):
     row = _get(StatusPage, page_id, "status page")
     row.name = payload["name"].strip()
+    row.language = payload["language"] or row.language
     try:
         status_publish.touch(row)
     except IntegrityError:
         db.rollback()
-        abort(409, message="a page with that name already exists")
+        abort(409, message=text("a page with that name already exists"))
     _commit_page()
     record(g.identity.name, "status_page.update", target=row.name)
     return _show(row)
@@ -269,8 +275,8 @@ def update_page(payload, page_id):
 def delete_page(page_id):
     row = _get(StatusPage, page_id, "status page")
     if row.published or status_publish.withdrawing(row):
-        abort(409, message="take the public page down first" if row.published
-              else "the public page is still being taken down; try again in a moment")
+        abort(409, message=text("take the public page down first") if row.published
+              else text("the public page is still being taken down; try again in a moment"))
     name = row.name
     db.delete(row)
     db.commit()
@@ -285,7 +291,7 @@ def order_components(payload, page_id):
     page = _get(StatusPage, page_id, "status page")
     rows = {c.id: c for c in page.components}
     if len(payload["ids"]) != len(rows) or set(payload["ids"]) != set(rows):
-        abort(422, message="ids must list every component of the page exactly once")
+        abort(422, message=text("ids must list every component of the page exactly once"))
     for i, cid in enumerate(payload["ids"]):
         rows[cid].position = (i + 1) * 10
     status_publish.touch(page)
@@ -327,13 +333,13 @@ def update_component(payload, component_id):
     if payload["page_id"] and payload["page_id"] != row.page_id:
         page = db.get(StatusPage, payload["page_id"])
         if page is None:
-            abort(422, message="that status page does not exist")
+            abort(422, message=text("that status page does not exist"))
     ask = _set_sources(row, payload["sources"])
     row.name, row.group = payload["name"].strip(), payload["group"].strip()
     if page.id != row.page_id:
         if db.scalar(select(StatusEventComponent.event_id).where(
                 StatusEventComponent.component_id == row.id).limit(1)):
-            abort(409, message="this component is named in updates on its page; it cannot move")
+            abort(409, message=text("this component is named in updates on its page; it cannot move"))
         old = row.page
         row.position = _last_position(page)
         row.page = page
@@ -366,9 +372,9 @@ def publish_page(payload, page_id):
     """Make the page public at this address, or move a public one to another address."""
     page = _get(StatusPage, page_id, "status page")
     if not relay.configured():
-        abort(409, message="public pages are hosted through the push relay — set Settings → Push relay first")
+        abort(409, message=text("public pages are hosted through the push relay — set Settings → Push relay first"))
     if not page.components:
-        abort(409, message="add a component first; an empty page tells nobody anything")
+        abort(409, message=text("add a component first; an empty page tells nobody anything"))
     status_publish.publish(page, payload["slug"])
     db.commit()
     record(g.identity.name, "status_page.publish", target=page.name, detail=payload["slug"])

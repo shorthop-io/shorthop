@@ -14,6 +14,7 @@ from ..auth import require
 from ..core import oncall
 from ..db import SessionLocal
 from ..models import EscalationPolicy, Schedule, ScheduleOverride, Team, User, aware, now
+from ..i18n import said, text, thing
 
 blp = Blueprint("schedules", __name__, url_prefix="/api/v1",
                 description="On-call schedules, overrides and who is on call")
@@ -30,7 +31,7 @@ class _In(Schema):
 def _get(model, obj_id, what):
     row = db.get(model, obj_id)
     if row is None:
-        abort(404, message=f"{what} not found")
+        abort(404, message=text("{what} not found", what=thing(what)))
     return row
 
 
@@ -90,17 +91,17 @@ class ScheduleInSchema(_In):
 
 def _clean(payload) -> dict:
     if payload["timezone"] not in _TIMEZONES:
-        abort(422, message=f"unknown timezone '{payload['timezone']}' — use an IANA name like Europe/Stockholm")
+        abort(422, message=text("unknown timezone '{timezone}' — use an IANA name like Europe/Stockholm", timezone=payload['timezone']))
     try:
         payload["layers"] = oncall.validate_layers(payload["layers"])
     except ValueError as e:
-        abort(422, message=str(e))
+        abort(422, message=said(e))
     for layer in payload["layers"]:
         for uid in layer["users"]:
             if db.get(User, uid) is None:
-                abort(422, message=f"layer '{layer['name']}': user {uid} does not exist")
+                abort(422, message=text("layer '{name}': user {uid} does not exist", name=layer['name'], uid=uid))
     if payload.get("team_id") and db.get(Team, payload["team_id"]) is None:
-        abort(422, message="team does not exist")
+        abort(422, message=text("team does not exist"))
     return payload
 
 
@@ -122,7 +123,7 @@ def create_schedule(payload):
         db.commit()
     except IntegrityError:
         db.rollback()
-        abort(409, message="a schedule with that name already exists")
+        abort(409, message=text("a schedule with that name already exists"))
     record(g.identity.name, "schedule.create", target=row.name)
     return row
 
@@ -146,7 +147,7 @@ def update_schedule(payload, schedule_id):
         db.commit()
     except IntegrityError:
         db.rollback()
-        abort(409, message="a schedule with that name already exists")
+        abort(409, message=text("a schedule with that name already exists"))
     record(g.identity.name, "schedule.update", target=row.name)
     return row
 
@@ -160,7 +161,7 @@ def delete_schedule(schedule_id):
             if any(t.get("type") == "schedule" and t.get("id") == row.id
                    for s in p.steps or [] for t in s.get("targets", []))]
     if used:
-        abort(409, message=f"used by escalation policy(ies): {', '.join(used)}")
+        abort(409, message=text("used by escalation policy(ies): {names}", names=', '.join(used)))
     db.delete(row)
     db.commit()
     record(g.identity.name, "schedule.delete", target=row.name)
@@ -222,16 +223,16 @@ def create_override(payload, schedule_id):
     uid = payload.get("user_id") or g.identity.user_id
     # OX Agent: Broken Access Control prevented — assigning another person needs config:write
     if uid != g.identity.user_id and not g.identity.can("config:write"):
-        abort(403, message="you can take a shift yourself; putting someone else on call needs config:write")
+        abort(403, message=text("you can take a shift yourself; putting someone else on call needs config:write"))
     if db.get(User, uid) is None:
-        abort(422, message="user does not exist")
+        abort(422, message=text("user does not exist"))
     a, b = aware(payload["starts_at"]), aware(payload["ends_at"])
     if b <= a:
-        abort(422, message="ends_at must be after starts_at")
+        abort(422, message=text("ends_at must be after starts_at"))
     if b <= now():
-        abort(422, message="that window is already over")
+        abort(422, message=text("that window is already over"))
     if b - a > dt.timedelta(days=MAX_WINDOW_DAYS):
-        abort(422, message=f"an override may last at most {MAX_WINDOW_DAYS} days")
+        abort(422, message=text("an override may last at most {max} days", max=MAX_WINDOW_DAYS))
     row = ScheduleOverride(schedule_id=s.id, user_id=uid, starts_at=a, ends_at=b,
                            reason=payload["reason"], created_by=g.identity.name)
     db.add(row)
@@ -247,10 +248,10 @@ def create_override(payload, schedule_id):
 def delete_override(schedule_id, override_id):
     row = db.get(ScheduleOverride, override_id)
     if row is None or row.schedule_id != schedule_id:
-        abort(404, message="override not found")
+        abort(404, message=text("override not found"))
     mine = row.user_id == g.identity.user_id or row.created_by == g.identity.name
     if not mine and not g.identity.can("config:write"):
-        abort(403, message="only the person covering, whoever created it, or config:write may remove it")
+        abort(403, message=text("only the person covering, whoever created it, or config:write may remove it"))
     db.delete(row)
     db.commit()
     record(g.identity.name, "schedule.override.delete", target=schedule_id)

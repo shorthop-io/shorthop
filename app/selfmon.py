@@ -24,6 +24,7 @@ from . import promclient
 from .auth import INTEGRATION_TOKEN_PREFIX, new_token
 from .core import shadow
 from .db import SessionLocal
+from .i18n import said
 from .models import Integration, Occurrence, aware, now
 
 logger = logging.getLogger(__name__)
@@ -117,7 +118,7 @@ def check_shadow(integ: Integration) -> dict:
         status.update(shadow.compare(prom, mine, ignored, previous))
         status["error"] = None
     except promclient.PrometheusError as e:
-        status.update({"error": str(e), "missing": [], "extra": [],
+        status.update({"error": said(e), "missing": [], "extra": [],
                        "missing_keys": [], "extra_keys": []})
     integ.shadow_status = status
     SessionLocal.commit()

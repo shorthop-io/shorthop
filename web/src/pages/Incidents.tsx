@@ -8,13 +8,15 @@ import { RunbookCard, SuggestionCheck, type RunbookPrefill } from "../components
 import { SilenceActions, SilencedBadge, SilencedNotice } from "../components/Silence";
 import { Empty, ErrorNotice, Labels, SeverityBadge, StatusBadge } from "../components/ui";
 import { duration, parseTs, relative, wall } from "../time";
+import { T } from "../i18n/T";
+import { tn, tr, word } from "../i18n";
 
 const STATUSES = [
-  { value: "open", label: "Open" },
-  { value: "triggered", label: "Triggered" },
-  { value: "acknowledged", label: "Acknowledged" },
-  { value: "resolved", label: "Resolved" },
-  { value: "all", label: "All" },
+  { value: "open", label: tr("Open") },
+  { value: "triggered", label: tr("Triggered") },
+  { value: "acknowledged", label: tr("Acknowledged") },
+  { value: "resolved", label: tr("Resolved##incidents") },
+  { value: "all", label: tr("All") },
 ];
 
 /** Not a state of an incident: alerts that matched no route, so there is no incident. */
@@ -26,7 +28,7 @@ const whereOf = (labels: Record<string, string>) => CONTEXT_LABELS.filter((k) =>
 
 export function IncidentStatus({ status }: { status: Incident["status"] }) {
   const tone = status === "triggered" ? "danger" : status === "acknowledged" ? "info" : "ok";
-  return <span className={`badge ${tone}`}>{status}</span>;
+  return <span className={`badge ${tone}`}>{word(status)}</span>;
 }
 
 /** When the next escalation step is due — the one fact that says "someone else is about to
@@ -34,8 +36,8 @@ export function IncidentStatus({ status }: { status: Incident["status"] }) {
 function nextStep(i: Incident, now: number): string | null {
   if (i.status !== "triggered" || !i.next_step_at) return null;
   // Overdue means the dispatch loop is about to run it (or is behind) — never "41 min ago".
-  if (parseTs(i.next_step_at).getTime() <= now) return "escalating now";
-  return `next escalation ${relative(i.next_step_at, now)}`;
+  if (parseTs(i.next_step_at).getTime() <= now) return tr("escalating now");
+  return tr("next escalation {when}", { when: relative(i.next_step_at, now) });
 }
 
 export function Incidents({ search }: { search: URLSearchParams }) {
@@ -86,13 +88,13 @@ export function Incidents({ search }: { search: URLSearchParams }) {
   return (
     <div className="page">
       <div className="section-head">
-        <h2>Incidents</h2>
+        <h2>{tr("Incidents")}</h2>
         <div className="row-actions">
           {hasTeams && !unpaged && (
             <div className="seg">
               <button className={`seg-btn${team === "mine" ? " active" : ""}`} onClick={() => go({ team: "mine" })}
-                title={`Incidents owned by ${me.teams.map((t) => t.name).join(", ")}, plus any no team owns`}>My teams</button>
-              <button className={`seg-btn${team === "all" ? " active" : ""}`} onClick={() => go({ team: "all" })}>All teams</button>
+                title={tr("Incidents owned by {list}, plus any no team owns", { list: me.teams.map((t) => t.name).join(", ") })}>{tr("My teams")}</button>
+              <button className={`seg-btn${team === "all" ? " active" : ""}`} onClick={() => go({ team: "all" })}>{tr("All teams")}</button>
             </div>
           )}
           <div className="seg seg--states">
@@ -103,7 +105,7 @@ export function Incidents({ search }: { search: URLSearchParams }) {
           </div>
           <div className="seg">
             <button className={`seg-btn${unpaged ? " active" : ""}`} onClick={() => go({ status: UNPAGED })}
-              title="Alerts that matched no route: recorded, but nobody was told">Not paged</button>
+              title={tr("Alerts that matched no route: recorded, but nobody was told")}>{tr("Not paged")}</button>
           </div>
         </div>
       </div>
@@ -112,30 +114,29 @@ export function Incidents({ search }: { search: URLSearchParams }) {
           <Icon name="calendar" size={15} />
           {oncall.data.map((o) => (
             <Link key={o.schedule_id} to={`/schedules/${o.schedule_id}`} className="oncall-chip">
-              <span className="muted">{o.schedule}</span> {o.user ? (o.user.name || o.user.email) : <strong className="error">nobody</strong>}
+              <span className="muted">{o.schedule}</span> {o.user ? (o.user.name || o.user.email) : <strong className="error">{tr("nobody")}</strong>}
             </Link>
           ))}
         </div>
       )}
       <Finder key={find.q} q={find.q} labels={find.label} onFind={go} />
       <p className="glance">{unpaged
-        ? <span>These alerts matched no route, so nobody was told. If one of them should page somebody, add a route under <Link to="/routing">Routing</Link>.</span>
-        : "An incident is what pages people. Alerts that belong together, like ten crash-looping pods, are one incident."}</p>
+        ? <span><T k="These alerts matched no route, so nobody was told. If one of them should page somebody, add a route under <a>Routing</a>." c={{ a: (kids) => <Link to="/routing">{kids}</Link> }} /></span>
+        : tr("An incident is what pages people. Alerts that belong together, like ten crash-looping pods, are one incident.")}</p>
       <ErrorNotice>{unpaged ? quiet.error : error}</ErrorNotice>
       <ErrorNotice>{actionError}</ErrorNotice>
       {!unpaged && finding && (quiet.data?.length ?? 0) > 0 && (
         <p className="notice notice--icon"><Icon name="bellOff" size={15} />
-          <span>{quiet.data!.length === 1 ? "1 alert that paged nobody matches" : `${quiet.data!.length} alerts that paged nobody match`} too.{" "}
-            <button type="button" className="link-btn" onClick={() => go({ status: UNPAGED })}>Show {quiet.data!.length === 1 ? "it" : "them"}</button></span></p>
+          <span><T n={quiet.data!.length} one="{n} alert that paged nobody matches too. <a>Show it</a>" k="{n} alerts that paged nobody match too. <a>Show them</a>" c={{ a: (kids) => <button type="button" className="link-btn" onClick={() => go({ status: UNPAGED })}>{kids}</button> }} /></span></p>
       )}
       {unpaged && quiet.data && <UnpagedList rows={quiet.data} finding={finding} now={now} />}
-      {!unpaged && data && rows.length === 0 && (finding ? <Empty icon="search" title="No incident matches">
-        {team === "mine" ? "Only your teams' incidents were searched. " : ""}{status !== "all" ? "Try All to search the resolved ones too." : "Check the name, number or label."}
+      {!unpaged && data && rows.length === 0 && (finding ? <Empty icon="search" title={tr("No incident matches")}>
+        {team === "mine" ? (tr("Only your teams' incidents were searched.") + " ") : ""}{status !== "all" ? tr("Try All to search the resolved ones too.") : tr("Check the name, number or label.")}
       </Empty> : (
-        <Empty icon="check" title={status === "resolved" ? "No resolved incidents" : team === "mine" ? "Nothing is paging your teams" : "Nothing is paging"}>
+        <Empty icon="check" title={status === "resolved" ? tr("No resolved incidents") : team === "mine" ? tr("Nothing is paging your teams") : tr("Nothing is paging")}>
           {status === "open" && (team === "mine"
-            ? "Other teams' incidents are under All teams."
-            : "An incident opens when an alert matches a route. Alerts that match no route are under Not paged.")}
+            ? tr("Other teams' incidents are under All teams.")
+            : tr("An incident opens when an alert matches a route. Alerts that match no route are under Not paged."))}
         </Empty>
       ))}
       <ul className="alert-list">
@@ -154,20 +155,20 @@ export function Incidents({ search }: { search: URLSearchParams }) {
                 {i.summary && <div className="alert-summary">{i.summary}</div>}
                 <div className="alert-meta">
                   {whereOf(i.common_labels).filter((k) => !(k in i.group_labels)).map((k) => <span key={k} className="meta-item"><span className="muted">{k}</span> {i.common_labels[k]}</span>)}
-                  <span className="meta-item">{i.team_name ?? <span className="muted">no team</span>}</span>
-                  {i.alert_count > 1 && <span className="meta-item">{i.status === "resolved" ? `${i.alert_count} alerts` : `${i.open_alerts} open of ${i.alert_count} alerts`}</span>}
-                  {i.acked_by && <span className="meta-item"><span className="muted">acknowledged by</span> {i.acked_by}</span>}
-                  {i.silence && <span className="meta-item"><span className="muted">silenced by</span> {i.silence.by} <span className="muted">until</span> {wall(i.silence.until)}</span>}
+                  <span className="meta-item">{i.team_name ?? <span className="muted">{tr("no team")}</span>}</span>
+                  {i.alert_count > 1 && <span className="meta-item">{i.status === "resolved" ? tn(i.alert_count, "{n} alert", "{n} alerts") : tr("{open} open of {n} alerts", { open: i.open_alerts, n: i.alert_count })}</span>}
+                  {i.acked_by && <span className="meta-item"><T k="<s>acknowledged by</s> {name}" c={{ s: (kids) => <span className="muted">{kids}</span> }} v={{ name: i.acked_by }} /></span>}
+                  {i.silence && <span className="meta-item"><T k="<s>silenced by</s> {name} <s>until</s> {time}" c={{ s: (kids) => <span className="muted">{kids}</span> }} v={{ name: i.silence.by, time: wall(i.silence.until) }} /></span>}
                   {next && !i.silence && <span className="meta-item next-step">{next}</span>}
                 </div>
               </Link>
               <div className="alert-side">
                 <div className="alert-when">
-                  {i.status === "resolved" ? <>resolved {relative(i.resolved_at, now)}</> : <>opened {relative(i.opened_at, now)}</>}
-                  <span className="muted small">{i.status === "resolved" ? `lasted ${duration(i.opened_at, i.resolved_at, now)}` : `for ${duration(i.opened_at, null, now)}`}</span>
+                  {i.status === "resolved" ? <>{tr("resolved {when}", { when: relative(i.resolved_at, now) })}</> : <>{tr("opened {when}", { when: relative(i.opened_at, now) })}</>}
+                  <span className="muted small">{i.status === "resolved" ? tr("lasted {duration}", { duration: duration(i.opened_at, i.resolved_at, now) }) : tr("for {duration}", { duration: duration(i.opened_at, null, now) })}</span>
                 </div>
                 {i.status === "triggered" && can("alerts:write") && (
-                  <button className="btn-ghost btn-sm" onClick={() => ack(i)}><Icon name="check" size={14} /> Acknowledge</button>
+                  <button className="btn-ghost btn-sm" onClick={() => ack(i)}><Icon name="check" size={14} />{" "}{tr("Acknowledge")}</button>
                 )}
               </div>
             </li>
@@ -195,16 +196,16 @@ function Finder({ q: initial, labels, onFind }: {
     <div className="filter-bar">
       <form className="search-box" onSubmit={(e) => { e.preventDefault(); onFind({ q }); }}>
         <Icon name="search" size={16} />
-        <input type="search" placeholder="Alert name or #number…" value={q} maxLength={200} aria-label="Search by alert name or incident number"
+        <input type="search" placeholder={tr("Alert name or #number…")} value={q} maxLength={200} aria-label={tr("Search by alert name or incident number")}
           onChange={(e) => setQ(e.target.value)} onBlur={() => { if (q.trim() !== initial) onFind({ q }); }} />
       </form>
       <form className="search-box" onSubmit={(e) => { e.preventDefault(); addLabel(); }}>
         <Icon name="tag" size={16} />
-        <input placeholder="label=value, then Enter" value={label} aria-label="Filter by label"
+        <input placeholder={tr("label=value, then Enter")} value={label} aria-label={tr("Filter by label")}
           onChange={(e) => setLabel(e.target.value)} />
       </form>
       {labels.map((l) => (
-        <button key={l} className="filter-chip" title="Remove this filter"
+        <button key={l} className="filter-chip" title={tr("Remove this filter")}
           onClick={() => onFind({ label: labels.filter((x) => x !== l) })}>
           {l} <Icon name="x" size={12} />
         </button>
@@ -216,8 +217,8 @@ function Finder({ q: initial, labels, onFind }: {
 function UnpagedList({ rows, finding, now }: { rows: Alert[]; finding: boolean; now: number }) {
   if (!rows.length) {
     return finding
-      ? <Empty icon="search" title="No alert here matches" />
-      : <Empty icon="check" title="Every alert matched a route">Nothing arrived that nobody was told about.</Empty>;
+      ? <Empty icon="search" title={tr("No alert here matches")} />
+      : <Empty icon="check" title={tr("Every alert matched a route")}>{tr("Nothing arrived that nobody was told about.")}</Empty>;
   }
   return (
     <ul className="alert-list">
@@ -236,8 +237,8 @@ function UnpagedList({ rows, finding, now }: { rows: Alert[]; finding: boolean; 
           </Link>
           <div className="alert-side">
             <div className="alert-when" title={a.started_at}>
-              {a.status === "resolved" ? <>resolved {relative(a.resolved_at, now)}</> : <>started {relative(a.started_at, now)}</>}
-              <span className="muted small">{a.status === "resolved" ? "lasted" : "for"} {duration(a.started_at, a.resolved_at, now)}</span>
+              {a.status === "resolved" ? <>{tr("resolved {when}##alert", { when: relative(a.resolved_at, now) })}</> : <>{tr("started {when}", { when: relative(a.started_at, now) })}</>}
+              <span className="muted small">{tr(a.status === "resolved" ? "lasted {duration}" : "for {duration}", { duration: duration(a.started_at, a.resolved_at, now) })}</span>
             </div>
           </div>
         </li>
@@ -252,31 +253,31 @@ const DELIVERY_TONE: Record<Notification["status"], string> = {
 
 /** How far a push is known to have come. Only the phone's own word means it arrived. */
 function pushNote(n: Notification): string | null {
-  if (n.received_at) return `reached the phone ${wall(n.received_at)}`;
+  if (n.received_at) return tr("reached the phone {time}", { time: wall(n.received_at) });
   if (n.status !== "sent") return null;
-  if (n.unconfirmed_at) return "the phone has not confirmed it";
-  if (n.receipt_status === "ok") return "accepted by Google / Apple";
-  return n.receipt_status === "pending" ? "waiting for Google / Apple" : null;
+  if (n.unconfirmed_at) return tr("the phone has not confirmed it");
+  if (n.receipt_status === "ok") return tr("accepted by Google / Apple");
+  return n.receipt_status === "pending" ? tr("waiting for Google / Apple") : null;
 }
 
 export function DeliveryTable({ rows, now, showIncident = false }: { rows: Notification[]; now: number; showIncident?: boolean }) {
-  if (!rows.length) return <p className="muted small">Nothing sent yet.</p>;
+  if (!rows.length) return <p className="muted small">{tr("Nothing sent yet.")}</p>;
   return (
     <div className="table-wrap">
       <table>
-        <thead><tr><th>When</th>{showIncident && <th>Incident</th>}<th>Event</th><th>To</th><th>Status</th></tr></thead>
+        <thead><tr><th>{tr("When")}</th>{showIncident && <th>{tr("Incident")}</th>}<th>{tr("Event")}</th><th>{tr("To")}</th><th>{tr("Status")}</th></tr></thead>
         <tbody>
           {rows.map((n) => (
             <tr key={n.id}>
               <td title={wall(n.created_at)}>{relative(n.created_at, now)}</td>
-              {showIncident && <td><Link to={`/incidents/${n.incident_id}`}>open</Link></td>}
-              <td>{n.event}{n.step !== null && <span className="muted small"> · step {n.step + 1}</span>}</td>
-              <td className="cell-wrap"><div>{n.target}</div><div className="muted small">{n.kind} · {n.destination}</div></td>
+              {showIncident && <td><Link to={`/incidents/${n.incident_id}`}>{tr("open")}</Link></td>}
+              <td>{word(n.event)}{n.step !== null && <span className="muted small">{" "}{tr("· step {step}", { step: n.step + 1 })}</span>}</td>
+              <td className="cell-wrap"><div>{n.target}</div><div className="muted small">{word(n.kind)} · {n.destination}</div></td>
               <td>
-                <span className={`badge ${DELIVERY_TONE[n.status]}`}>{n.status}</span>
-                {n.attempts > 1 && <span className="muted small"> · {n.attempts} attempts</span>}
+                <span className={`badge ${DELIVERY_TONE[n.status]}`}>{word(n.status, "delivery")}</span>
+                {n.attempts > 1 && <span className="muted small">{" "}{tr("· {attempts} attempts", { attempts: n.attempts })}</span>}
                 {pushNote(n) && <span className="muted small"> · {pushNote(n)}</span>}
-                {n.via && <div className="small muted">through {n.via}</div>}
+                {n.via && <div className="small muted">{tr("through {via}", { via: n.via })}</div>}
                 {n.error && <div className="small delivery-error">{n.error}</div>}
               </td>
             </tr>
@@ -316,9 +317,9 @@ export function IncidentDetail({ id }: { id: string }) {
     }
   };
 
-  const back = <Link to="/incidents" className="back-link"><Icon name="chevronLeft" size={15} /> Incidents</Link>;
+  const back = <Link to="/incidents" className="back-link"><Icon name="chevronLeft" size={15} />{" "}{tr("Incidents")}</Link>;
   if (error && !data) return <div className="page">{back}<ErrorNotice>{error}</ErrorNotice></div>;
-  if (!data) return <div className="page">{back}<p className="muted">Loading…</p></div>;
+  if (!data) return <div className="page">{back}<p className="muted">{tr("Loading…")}</p></div>;
   const i = data;
   const open = i.alerts.filter((a) => !a.resolved_at);
   const next = nextStep(i, now);
@@ -352,21 +353,21 @@ export function IncidentDetail({ id }: { id: string }) {
         return d;
       });
     }}>
-      <label>{open.length ? "Resolve as" : "Category"}
+      <label>{open.length ? tr("Resolve as") : tr("Category")}
         <select value={category} onChange={(e) => setCategory(e.target.value)}>
-          <option value="">— choose —</option>
+          <option value="">{tr("— choose —")}</option>
           {RESOLUTION_CATEGORIES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
         </select>
       </label>
       {suggestion}
-      <label>What fixed it?
+      <label>{tr("What fixed it?")}
         <textarea rows={3} value={note} maxLength={4000} onChange={(e) => setNote(e.target.value)}
-          placeholder={onlyId ? "The next person paged for this alert reads this." : "Recorded on every alert in this incident — the next person paged reads it."} />
+          placeholder={onlyId ? tr("The next person paged for this alert reads this.") : tr("Recorded on every alert in this incident — the next person paged reads it.")} />
       </label>
       <div><button className="btn-primary" disabled={busy || (!open.length && !category && !note.trim())}>
-        {open.length > 1 ? `Resolve all ${open.length} open alerts` : open.length ? "Resolve" : fixed ? "Update the fix" : "Save the fix"}
+        {open.length > 1 ? tr("Resolve all {n} open alerts", { n: open.length }) : open.length ? tr("Resolve") : fixed ? tr("Update the fix") : tr("Save the fix")}
       </button></div>
-      {open.length > 0 && <p className="notice">If the condition is still true, the sender fires it again and a new incident opens.</p>}
+      {open.length > 0 && <p className="notice">{tr("If the condition is still true, the sender fires it again and a new incident opens.")}</p>}
     </form>
   );
 
@@ -377,22 +378,22 @@ export function IncidentDetail({ id }: { id: string }) {
         <div>
           <h2><span className="inc-number">#{i.number}</span> {i.title}</h2>
           <div className="detail-badges">
-            {i.level && <span className={`badge ${i.level_manual ? "neutral" : "info"}`} title={i.level_manual ? `set by ${i.level_set_by}` : "from the alerts"}>{i.level}</span>}
+            {i.level && <span className={`badge ${i.level_manual ? "neutral" : "info"}`} title={i.level_manual ? tr("set by {level_set_by}", { level_set_by: i.level_set_by }) : tr("from the alerts")}>{i.level}</span>}
             {i.severity && <SeverityBadge severity={i.severity} />}
             <IncidentStatus status={i.status} />
             <SilencedBadge silence={i.silence} now={now} />
-            <span className="muted small">opened {wall(i.opened_at)} · {i.status === "resolved" ? `lasted ${duration(i.opened_at, i.resolved_at, now)}` : `open for ${duration(i.opened_at, null, now)}`}</span>
+            <span className="muted small">{tr("opened {when}", { when: wall(i.opened_at) })} · {i.status === "resolved" ? tr("lasted {duration}", { duration: duration(i.opened_at, i.resolved_at, now) }) : tr("open for {duration}", { duration: duration(i.opened_at, null, now) })}</span>
           </div>
         </div>
         <div className="detail-links">
-          {ruleBook && <a className="btn-ghost btn-sm" href={ruleBook} target="_blank" rel="noreferrer"><Icon name="book" size={14} /> Runbook</a>}
-          {source && <a className="btn-ghost btn-sm" href={source} target="_blank" rel="noreferrer"><Icon name="chart" size={14} /> Source</a>}
+          {ruleBook && <a className="btn-ghost btn-sm" href={ruleBook} target="_blank" rel="noreferrer"><Icon name="book" size={14} />{" "}{tr("Runbook")}</a>}
+          {source && <a className="btn-ghost btn-sm" href={source} target="_blank" rel="noreferrer"><Icon name="chart" size={14} />{" "}{tr("Source")}</a>}
         </div>
       </div>
       {onlyId ? <AlertSummary a={i.alerts[0]} /> : i.summary && (
         <div className="card detail-summary">
           <p className="summary-line">{i.summary}</p>
-          <p className="muted">One of {i.alerts.length} alerts in this incident{open.length && open.length < i.alerts.length ? `, ${open.length} still open` : ""}. They are listed below.</p>
+          <p className="muted">{tr(open.length && open.length < i.alerts.length ? "One of {n} alerts in this incident, {open} still open. They are listed below." : "One of {n} alerts in this incident. They are listed below.", { n: i.alerts.length, open: open.length })}</p>
         </div>
       )}
       <ErrorNotice>{actionError}</ErrorNotice>
@@ -400,30 +401,30 @@ export function IncidentDetail({ id }: { id: string }) {
         <div className="detail-col">
           {can("alerts:write") && i.status !== "resolved" && (
             <section className="card pad">
-              <h3 className="sub">Respond</h3>
+              <h3 className="sub">{tr("Respond")}</h3>
               {i.silence && <SilencedNotice silence={i.silence} now={now} resolved={false} canEnd busy={busy}
                 onEnd={() => act(() => paging.unsilenceIncident(i.id))} />}
               <div className="detail-actions">
                 {i.status === "triggered" && (
                   <button className="btn-primary" disabled={busy} onClick={() => act(() => paging.ackIncident(i.id))}>
-                    <Icon name="check" size={15} /> Acknowledge
+                    <Icon name="check" size={15} />{" "}{tr("Acknowledge")}
                   </button>
                 )}
-                {i.status === "acknowledged" && <span className="muted small">Acknowledged by {i.acked_by} {relative(i.acked_at, now)} — escalation stopped.</span>}
+                {i.status === "acknowledged" && <span className="muted small">{tr("Acknowledged by {acked_by} {when} — escalation stopped.", { acked_by: i.acked_by, when: relative(i.acked_at, now) })}</span>}
                 {next && !i.silence && <span className="notice notice--warn">{next}</span>}
                 {i.status === "triggered" && i.next_step_at && parseTs(i.next_step_at).getTime() > now && (
                   <button className="btn-ghost btn-sm" disabled={busy} onClick={() => act(() => paging.escalateIncident(i.id))}
-                    title={`Run step ${i.next_step + 1} now instead of waiting`}>
-                    <Icon name="arrowUp" size={14} /> Escalate now
+                    title={tr("Run step {next_step} now instead of waiting", { next_step: i.next_step + 1 })}>
+                    <Icon name="arrowUp" size={14} />{" "}{tr("Escalate now")}
                   </button>
                 )}
               </div>
-              <SilenceActions busy={busy} label={i.silence ? "Silence longer" : "Silence"}
+              <SilenceActions busy={busy} label={i.silence ? tr("Silence longer") : tr("Silence")}
                 onSilence={(minutes, comment) => act(() => paging.silenceIncident(i.id, minutes, comment))}
-                hint={i.silence ? undefined : "Silences the alerts this incident groups on. Nothing about it is sent while it lasts; escalation holds and resumes where it was. It shows on the Silences page."} />
+                hint={i.silence ? undefined : tr("Silences the alerts this incident groups on. Nothing about it is sent while it lasts; escalation holds and resumes where it was. It shows on the Silences page.")} />
               {onlyId && !i.silence && (
                 <p className="muted small silence-more">
-                  <button type="button" className="link-btn" onClick={() => navigate(`/silences/new?alert=${encodeURIComponent(onlyId)}`)}>Silence a different set of labels…</button>
+                  <button type="button" className="link-btn" onClick={() => navigate(`/silences/new?alert=${encodeURIComponent(onlyId)}`)}>{tr("Silence a different set of labels…")}</button>
                 </p>
               )}
               <LevelPicker incident={i} busy={busy} onPick={(level) => act(() => paging.setIncidentLevel(i.id, level))} />
@@ -438,7 +439,7 @@ export function IncidentDetail({ id }: { id: string }) {
 
           {can("alerts:write") && i.status === "resolved" && (
             <section className="card pad">
-              <h3 className="sub">{fixed ? "What fixed it" : "Record what fixed it"}</h3>
+              <h3 className="sub">{fixed ? tr("What fixed it") : tr("Record what fixed it")}</h3>
               {i.silence && <SilencedNotice silence={i.silence} now={now} resolved canEnd busy={busy}
                 onEnd={() => act(() => paging.unsilenceIncident(i.id))} />}
               {fixed && (
@@ -451,9 +452,9 @@ export function IncidentDetail({ id }: { id: string }) {
               <div className="more-actions">
                 <AddNote busy={busy} onSubmit={(text) => act(() => paging.addIncidentNote(i.id, text))} />
               </div>
-              <SilenceActions busy={busy} label={i.silence ? "Silence longer" : "Flapping? Silence"}
+              <SilenceActions busy={busy} label={i.silence ? tr("Silence longer") : tr("Flapping? Silence")}
                 onSilence={(minutes, comment) => act(() => paging.silenceIncident(i.id, minutes, comment))}
-                hint={i.silence ? undefined : "Silencing a resolved incident silences its labels, so the next flap is recorded but pages nobody."} />
+                hint={i.silence ? undefined : tr("Silencing a resolved incident silences its labels, so the next flap is recorded but pages nobody.")} />
             </section>
           )}
 
@@ -465,10 +466,10 @@ export function IncidentDetail({ id }: { id: string }) {
               <History history={a.history} now={now} />
               <FiresWith signature={a.signature} />
             </>
-          ) : onlyId ? (one.error ? <ErrorNotice>{one.error}</ErrorNotice> : <p className="muted">Loading…</p>) : i.alerts.length > 1 && (
+          ) : onlyId ? (one.error ? <ErrorNotice>{one.error}</ErrorNotice> : <p className="muted">{tr("Loading…")}</p>) : i.alerts.length > 1 && (
             <>
               <section className="card pad">
-                <h3 className="sub">{i.alerts.length} alerts in this incident</h3>
+                <h3 className="sub">{tr("{n} alerts in this incident", { n: i.alerts.length })}</h3>
                 <ul className="incident-alerts">
                   {[...open, ...i.alerts.filter((x) => x.resolved_at)].map((x) => <AlertInPlace key={x.id} alert={x} skip={["alertname", ...Object.keys(i.common_labels)]} rev={rev} now={now} />)}
                 </ul>
@@ -485,7 +486,7 @@ export function IncidentDetail({ id }: { id: string }) {
           }} />}
 
           <section className="card pad">
-            <h3 className="sub">Who was told</h3>
+            <h3 className="sub">{tr("Who was told")}</h3>
             <DeliveryTable rows={i.notifications} now={now} />
           </section>
         </div>
@@ -493,18 +494,18 @@ export function IncidentDetail({ id }: { id: string }) {
         <div className="detail-col">
           {a && <AlertLabels a={a} />}
           <section className="card pad">
-            <h3 className="sub">Incident</h3>
+            <h3 className="sub">{tr("Incident")}</h3>
             <dl className="kv">
-              {Object.keys(i.group_labels).length > 0 && <div><dt>Grouped by</dt><dd><Labels labels={i.group_labels} /></dd></div>}
-              <div><dt>Team</dt><dd>{i.team_name ?? <span className="muted">none</span>}</dd></div>
-              <div><dt>Level</dt><dd>{i.level ?? <span className="muted">none</span>}{i.level_manual && i.level_set_at ? <span className="muted small"> · set by {i.level_set_by} {relative(i.level_set_at, now)}</span> : i.level ? <span className="muted small"> · from the alerts</span> : null}</dd></div>
-              {i.reassigned_at && <div><dt>Moved</dt><dd>{relative(i.reassigned_at, now)} by {i.reassigned_by} — {i.reassign_note}</dd></div>}
-              <div><dt>Route</dt><dd>{i.route_name ? <Link to="/routing">{i.route_name}</Link> : <span className="muted">deleted</span>}</dd></div>
-              <div><dt>Escalation</dt><dd>{i.policy_name ? <Link to="/escalation">{i.policy_name}</Link> : <span className="muted">none — nobody is paged</span>}</dd></div>
-              {i.status === "triggered" && <div><dt>Next step</dt><dd>{i.next_step_at ? `step ${i.next_step + 1}, ${nextStep(i, now)?.replace("next escalation ", "")}` : "none left"}</dd></div>}
-              {i.resolved_at && <div><dt>Resolved</dt><dd>{wall(i.resolved_at)}{i.resolved_by ? ` · ${i.resolved_by}` : ""}</dd></div>}
+              {Object.keys(i.group_labels).length > 0 && <div><dt>{tr("Grouped by")}</dt><dd><Labels labels={i.group_labels} /></dd></div>}
+              <div><dt>{tr("Team")}</dt><dd>{i.team_name ?? <span className="muted">{tr("none##team")}</span>}</dd></div>
+              <div><dt>{tr("Level")}</dt><dd>{i.level ?? <span className="muted">{tr("none")}</span>}{i.level_manual && i.level_set_at ? <span className="muted small">{" "}{tr("· set by {level_set_by} {when}", { level_set_by: i.level_set_by, when: relative(i.level_set_at, now) })}</span> : i.level ? <span className="muted small">{" "}{tr("· from the alerts")}</span> : null}</dd></div>
+              {i.reassigned_at && <div><dt>{tr("Moved")}</dt><dd>{tr("{when} by {reassigned_by} — {reassign_note}", { when: relative(i.reassigned_at, now), reassigned_by: i.reassigned_by, reassign_note: i.reassign_note })}</dd></div>}
+              <div><dt>{tr("Route")}</dt><dd>{i.route_name ? <Link to="/routing">{i.route_name}</Link> : <span className="muted">{tr("deleted")}</span>}</dd></div>
+              <div><dt>{tr("Escalation")}</dt><dd>{i.policy_name ? <Link to="/escalation">{i.policy_name}</Link> : <span className="muted">{tr("none — nobody is paged")}</span>}</dd></div>
+              {i.status === "triggered" && <div><dt>{tr("Next step")}</dt><dd>{i.next_step_at ? tr("step {n}, {when}", { n: i.next_step + 1, when: parseTs(i.next_step_at).getTime() <= now ? tr("escalating now") : relative(i.next_step_at, now) }) : tr("none left")}</dd></div>}
+              {i.resolved_at && <div><dt>{tr("Resolved")}</dt><dd>{wall(i.resolved_at)}{i.resolved_by ? ` · ${i.resolved_by}` : ""}</dd></div>}
               {(i.triage_jobs ?? []).slice(0, 1).map((t) => (
-                <div key={t.id}><dt>AI triage</dt><dd>
+                <div key={t.id}><dt>{tr("AI triage")}</dt><dd>
                   <TriageLine t={t} now={now} />
                   {t.error && t.status !== "done" && <div className={`small ${t.status === "skipped" ? "muted" : "error"}`}>{t.error}</div>}
                   {t.model && <RunDetails t={t} />}
@@ -514,7 +515,7 @@ export function IncidentDetail({ id }: { id: string }) {
               {(i.jira_issues ?? []).map((j) => (
                 <div key={j.issue_key}><dt>Jira</dt><dd>
                   <a href={j.issue_url} target="_blank" rel="noreferrer">{j.issue_key}</a>
-                  <span className="muted small"> · {j.closed_at ? "closed" : "open"}{j.pending ? ` · ${j.pending} update${j.pending === 1 ? "" : "s"} waiting` : ""}</span>
+                  <span className="muted small"> · {j.closed_at ? tr("closed##jira") : tr("open##jira")}{j.pending ? ` · ${tn(j.pending, "{n} update waiting", "{n} updates waiting")}` : ""}</span>
                   {j.error && <div className="error small">{j.error}</div>}
                 </dd></div>
               ))}
@@ -560,9 +561,9 @@ function AlertInPlace({ alert, skip, rev, now }: { alert: Alert; skip: string[];
               <History history={data.history} now={now} />
               <Timeline a={data} now={now} onMark={mark} />
               <AlertLabels a={data} />
-              <p className="small"><Link to={`/alerts/${alert.id}`}>Open this alert on its own</Link> <span className="muted">to resolve or silence only this one, or edit its runbook.</span></p>
+              <p className="small"><Link to={`/alerts/${alert.id}`}>{tr("Open this alert on its own")}</Link> <span className="muted">{tr("to resolve or silence only this one, or edit its runbook.")}</span></p>
             </>
-          ) : !error && <p className="muted small">Loading…</p>}
+          ) : !error && <p className="muted small">{tr("Loading…")}</p>}
         </div>
       )}
     </li>
@@ -584,7 +585,7 @@ function Reassign({ incident: i, busy, onSubmit }: {
   const policies = usePoll(() => (open ? paging.listPolicies() : Promise.resolve([])), [open]);
 
   if (!open) {
-    return <div className="reassign-open"><button type="button" className="btn-ghost btn-sm" onClick={() => setOpen(true)}><Icon name="users" size={14} /> Move to another team</button></div>;
+    return <div className="reassign-open"><button type="button" className="btn-ghost btn-sm" onClick={() => setOpen(true)}><Icon name="users" size={14} />{" "}{tr("Move to another team")}</button></div>;
   }
   const own = (policies.data ?? []).filter((p) => p.team_id === teamId);
   const others = (policies.data ?? []).filter((p) => p.team_id !== teamId);
@@ -599,34 +600,34 @@ function Reassign({ incident: i, busy, onSubmit }: {
       e.preventDefault();
       onSubmit({ team_id: teamId, escalation_policy_id: policyId || null, note: note.trim(), page });
     }}>
-      <h4>Move to another team</h4>
+      <h4>{tr("Move to another team")}</h4>
       <div className="form-grid">
-        <label>Team
+        <label>{tr("Team")}
           <select required value={teamId} onChange={(e) => pickTeam(e.target.value)}>
-            <option value="">— choose —</option>
+            <option value="">{tr("— choose —")}</option>
             {(teams.data ?? []).filter((t) => t.id !== i.team_id).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
           </select>
         </label>
-        <label>Paged by
+        <label>{tr("Paged by")}
           <select required value={policyId} onChange={(e) => setPolicyId(e.target.value)} disabled={!teamId}>
-            <option value="">— choose —</option>
-            {own.length > 0 && <optgroup label={`${teamName ?? "team"}'s policies`}>{own.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</optgroup>}
-            {others.length > 0 && <optgroup label="Other policies">{others.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</optgroup>}
+            <option value="">{tr("— choose —")}</option>
+            {own.length > 0 && <optgroup label={teamName ? tr("Policies of {name}", { name: teamName }) : tr("The team's policies")}>{own.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</optgroup>}
+            {others.length > 0 && <optgroup label={tr("Other policies")}>{others.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</optgroup>}
           </select>
         </label>
       </div>
-      <label>Why (shown to the new team in the page)
-        <input value={note} maxLength={2000} onChange={(e) => setNote(e.target.value)} placeholder="replication lag — the database, not the app" />
+      <label>{tr("Why (shown to the new team in the page)")}
+        <input value={note} maxLength={2000} onChange={(e) => setNote(e.target.value)} placeholder={tr("replication lag — the database, not the app")} />
       </label>
       {i.status === "acknowledged" && (
-        <label className="check"><input type="checkbox" checked={page} onChange={(e) => setPage(e.target.checked)} /> Page the new team now (clears the acknowledgement)</label>
+        <label className="check"><input type="checkbox" checked={page} onChange={(e) => setPage(e.target.checked)} />{" "}{tr("Page the new team now (clears the acknowledgement)")}</label>
       )}
       <p className="muted small">{i.status === "acknowledged" && !page
-        ? "Ownership moves; the incident stays acknowledged and nobody is paged."
-        : "The new team is paged from step 1 of that policy now. Pages still queued for the current team are cancelled."}</p>
+        ? tr("Ownership moves; the incident stays acknowledged and nobody is paged.")
+        : tr("The new team is paged from step 1 of that policy now. Pages still queued for the current team are cancelled.")}</p>
       <div className="detail-actions">
-        <button className="btn-primary" disabled={busy || !teamId || !policyId}>Move{teamName ? ` to ${teamName}` : ""}</button>
-        <button type="button" className="btn-ghost" onClick={() => setOpen(false)}>Cancel</button>
+        <button className="btn-primary" disabled={busy || !teamId || !policyId}>{teamName ? tr("Move to {name}", { name: teamName }) : tr("Move")}</button>
+        <button type="button" className="btn-ghost" onClick={() => setOpen(false)}>{tr("Cancel")}</button>
       </div>
     </form>
   );
@@ -642,15 +643,15 @@ function LevelPicker({ incident: i, busy, onPick }: { incident: Detail; busy: bo
   if (!list.length) return null;
   return (
     <div className="level-picker">
-      <span className="muted small">Level</span>
-      <div className="seg" role="group" aria-label="Level">
+      <span className="muted small">{tr("Level")}</span>
+      <div className="seg" role="group" aria-label={tr("Level")}>
         {list.map((l) => (
           <button key={l.name} type="button" className={`seg-btn${i.level === l.name ? " active" : ""}`}
             disabled={busy || i.level === l.name} title={`${l.severity}${l.description ? ` — ${l.description}` : ""}`}
             onClick={() => onPick(l.name)}>{l.name}</button>
         ))}
       </div>
-      <span className="muted small">{i.level_manual ? "Set by hand — new alerts no longer change it." : "Follows the alerts until you pick one."}</span>
+      <span className="muted small">{i.level_manual ? tr("Set by hand — new alerts no longer change it.") : tr("Follows the alerts until you pick one.")}</span>
     </div>
   );
 }
@@ -668,28 +669,28 @@ function AddResponder({ busy, onSubmit }: { busy: boolean; onSubmit: (b: { user_
   const users = usePoll(() => api.listUsers(), []);
   const schedules = usePoll(() => oncallApi.list(), []);
   return (
-    <Collapsible icon="bell" label="Add responder">{(close) => (
+    <Collapsible icon="bell" label={tr("Add responder")}>{(close) => (
       <form onSubmit={(e) => {
         e.preventDefault();
         const [kind, id] = pick.split(":");
         onSubmit(kind === "user" ? { user_id: id, note: note.trim() } : { schedule_id: id, note: note.trim() });
         close();
       }}>
-        <h4>Add a responder</h4>
-        <label>Page
+        <h4>{tr("Add a responder")}</h4>
+        <label>{tr("Page")}
           <select required value={pick} onChange={(e) => setPick(e.target.value)}>
-            <option value="">— choose —</option>
-            <optgroup label="Whoever is on call">{(schedules.data ?? []).map((s) => <option key={s.id} value={`schedule:${s.id}`}>{s.name}</option>)}</optgroup>
-            <optgroup label="People">{(users.data ?? []).filter((u) => !u.disabled).map((u) => <option key={u.id} value={`user:${u.id}`}>{u.name || u.email}</option>)}</optgroup>
+            <option value="">{tr("— choose —")}</option>
+            <optgroup label={tr("Whoever is on call")}>{(schedules.data ?? []).map((s) => <option key={s.id} value={`schedule:${s.id}`}>{s.name}</option>)}</optgroup>
+            <optgroup label={tr("People")}>{(users.data ?? []).filter((u) => !u.disabled).map((u) => <option key={u.id} value={`user:${u.id}`}>{u.name || u.email}</option>)}</optgroup>
           </select>
         </label>
-        <label>Why (in the page)
-          <input value={note} maxLength={2000} onChange={(e) => setNote(e.target.value)} placeholder="need someone who knows the database" />
+        <label>{tr("Why (in the page)")}
+          <input value={note} maxLength={2000} onChange={(e) => setNote(e.target.value)} placeholder={tr("need someone who knows the database")} />
         </label>
-        <p className="muted small">Paged now by every one of their contact rules, outside the escalation policy — acknowledged or not.</p>
+        <p className="muted small">{tr("Paged now by every one of their contact rules, outside the escalation policy — acknowledged or not.")}</p>
         <div className="detail-actions">
-          <button className="btn-primary" disabled={busy || !pick}>Page them</button>
-          <button type="button" className="btn-ghost" onClick={close}>Cancel</button>
+          <button className="btn-primary" disabled={busy || !pick}>{tr("Page them")}</button>
+          <button type="button" className="btn-ghost" onClick={close}>{tr("Cancel")}</button>
         </div>
       </form>
     )}</Collapsible>
@@ -699,16 +700,16 @@ function AddResponder({ busy, onSubmit }: { busy: boolean; onSubmit: (b: { user_
 function AddNote({ busy, onSubmit }: { busy: boolean; onSubmit: (text: string) => void }) {
   const [text, setText] = useState("");
   return (
-    <Collapsible icon="note" label="Add note">{(close) => (
+    <Collapsible icon="note" label={tr("Add a note")}>{(close) => (
       <form onSubmit={(e) => { e.preventDefault(); if (text.trim()) { onSubmit(text.trim()); setText(""); close(); } }}>
-        <h4>Add a note</h4>
-        <label>Note
+        <h4>{tr("Add a note")}</h4>
+        <label>{tr("Note")}
           <textarea rows={3} value={text} maxLength={4000} onChange={(e) => setText(e.target.value)}
-            placeholder="Goes on the timeline of every open alert — and into the Slack thread." />
+            placeholder={tr("Goes on the timeline of every open alert — and into the Slack thread.")} />
         </label>
         <div className="detail-actions">
-          <button className="btn-primary" disabled={busy || !text.trim()}>Add note</button>
-          <button type="button" className="btn-ghost" onClick={close}>Cancel</button>
+          <button className="btn-primary" disabled={busy || !text.trim()}>{tr("Add note")}</button>
+          <button type="button" className="btn-ghost" onClick={close}>{tr("Cancel")}</button>
         </div>
       </form>
     )}</Collapsible>
@@ -721,27 +722,28 @@ function AddNote({ busy, onSubmit }: { busy: boolean; onSubmit: (text: string) =
 function TriageLine({ t, now }: { t: TriageJob; now: number }) {
   if (t.status === "merged") {
     return t.merged_into_incident_id
-      ? <>part of a burst — triaged on <Link to={`/incidents/${t.merged_into_incident_id}`}>#{t.merged_into_number}</Link>
+      ? <><T k="part of a burst — triaged on <a>#{merged_into_number}</a>" c={{ a: (kids) => <Link to={`/incidents/${t.merged_into_incident_id}`}>{kids}</Link> }} v={{ merged_into_number: t.merged_into_number }} />
         {t.why && <span className="muted small"> · {t.why}</span>}</>
-      : <>part of a burst <span className="muted small">(its triage is gone)</span></>;
+      : <><T k="part of a burst <s>(its triage is gone)</s>" c={{ s: (kids) => <span className="muted small">{kids}</span> }} /></>;
   }
   const burst = t.burst.length > 0 && (
-    <span className="muted small"> · with {t.burst.map((b, k) => (
+    <span className="muted small">{" "}{tr("· with")}{" "}{t.burst.map((b, k) => (
       <span key={b.id}>{k ? ", " : ""}<Link to={`/incidents/${b.id}`}>#{b.number}</Link></span>))}</span>
   );
   switch (t.status) {
     case "done":
-      if (t.update_of_id) return <>update sent {t.finished_at ? relative(t.finished_at, now) : ""}: the burst grew after the first note{burst}</>;
+      if (t.update_of_id) return <>{tr("update sent {when}: the burst grew after the first note", { when: t.finished_at ? relative(t.finished_at, now) : "" })}{burst}</>;
       return t.model
-        ? <>triaged by {t.profile_name} {t.finished_at ? relative(t.finished_at, now) : ""} — its note is on the alerts' timeline{burst}</>
-        : <>sent to {t.profile_name} {t.finished_at ? relative(t.finished_at, now) : ""} — its note appears in the timeline{burst}</>;
-    case "failed": return <>failed after {t.attempts} tries ({t.profile_name}){burst}</>;
-    case "skipped": return <>skipped ({t.profile_name})</>;
+        ? <>{tr("triaged by {name} {when} — its note is on the alerts' timeline", { name: t.profile_name, when: t.finished_at ? relative(t.finished_at, now) : "" })}{burst}</>
+        : <>{tr("sent to {name} {when} — its note appears in the timeline", { name: t.profile_name, when: t.finished_at ? relative(t.finished_at, now) : "" })}{burst}</>;
+    case "failed": return <>{tr("failed after {attempts} tries ({profile_name})", { attempts: t.attempts, profile_name: t.profile_name })}{burst}</>;
+    case "skipped": return <>{tr("skipped ({profile_name})", { profile_name: t.profile_name })}</>;
     default:
       return t.attempts
-        ? <>retrying ({t.profile_name}, try {t.attempts + 1}){burst}</>
-        : <>queued for {t.profile_name}, {parseTs(t.not_before).getTime() > now
-          ? `waiting for related incidents, sends ${relative(t.not_before, now)}` : "sending now"}{burst}</>;
+        ? <>{tr("retrying ({profile_name}, try {attempts})", { profile_name: t.profile_name, attempts: t.attempts + 1 })}{burst}</>
+        : <>{parseTs(t.not_before).getTime() > now
+          ? tr("queued for {name}, waiting for related incidents, sends {when}", { name: t.profile_name, when: relative(t.not_before, now) })
+          : tr("queued for {name}, sending now", { name: t.profile_name })}{burst}</>;
   }
 }
 
@@ -757,7 +759,7 @@ function IncidentRunbooks({ i, now }: { i: Detail; now: number }) {
   if (books.length === 0 && missing.length === 0) return null;
   return (
     <section className="card pad runbook">
-      <h3 className="sub">Runbook{books.length > 1 ? "s" : ""}</h3>
+      <h3 className="sub">{tn(books.length, "Runbook", "Runbooks")}</h3>
       {books.map((rb) => {
         const alert = i.alerts.find((a) => a.signature === rb.signature);
         return (
@@ -765,14 +767,13 @@ function IncidentRunbooks({ i, now }: { i: Detail; now: number }) {
             <strong>{rb.title}</strong>
             <div className="runbook-body">{rb.body}</div>
             <p className="muted small runbook-meta">v{rb.version} · {rb.updated_by} {relative(rb.updated_at, now)}
-              {alert && <> · <Link to={`/alerts/${alert.id}#runbook`}>edit on the alert</Link></>}</p>
+              {alert && <> · <Link to={`/alerts/${alert.id}#runbook`}>{tr("edit on the alert")}</Link></>}</p>
           </div>
         );
       })}
       {missing.length > 0 && (
         <p className="muted small" style={{ marginTop: books.length ? "0.75rem" : 0 }}>
-          No runbook yet for {missing.map((a, k) => <span key={a.id}>{k ? ", " : ""}<Link to={`/alerts/${a.id}#runbook`}>{a.alertname}</Link></span>)}.
-          {" "}Whoever fixes it can write one there.
+          {tr("No runbook yet for")}{" "}{missing.map((a, k) => <span key={a.id}>{k ? ", " : ""}<Link to={`/alerts/${a.id}#runbook`}>{a.alertname}</Link></span>)}{tr(". Whoever fixes it can write one there.")}
         </p>
       )}
     </section>
@@ -786,15 +787,15 @@ function RunDetails({ t }: { t: TriageJob }) {
   return (
     <details className="small">
       <summary className="muted">
-        {t.model}{t.cost != null ? ` · about $${t.cost.toFixed(4)}` : " · cost unknown"}
-        {` · ${calls.length} tool call${calls.length === 1 ? "" : "s"}`}{t.cut_short ? " · cut short" : ""}
-        {t.requested_by ? ` · asked by ${t.requested_by}` : ""}
+        {t.model}{t.cost != null ? (" " + tr("· about ${amount}", { amount: t.cost.toFixed(4) })) : (" " + tr("· cost unknown"))}
+        {` · ${tn(calls.length, "{n} tool call", "{n} tool calls")}`}{t.cut_short ? (" " + tr("· cut short")) : ""}
+        {t.requested_by ? (" " + tr("· asked by {requested_by}", { requested_by: t.requested_by })) : ""}
       </summary>
       <ul className="triage-calls">
         {calls.map((c, k) => (
           <li key={k}>
             <Icon name={c.refused ? "ban" : c.ok ? "check" : "x"} size={12} /> <code>{c.tool}</code>{" "}
-            <span className="muted">{c.refused ? "refused: not on the allowlist" : `${c.ms} ms`}{c.error && !c.refused ? ` — ${c.error}` : ""}</span>
+            <span className="muted">{c.refused ? tr("refused: not on the allowlist") : tr("{ms} ms", { ms: c.ms })}{c.error && !c.refused ? ` — ${c.error}` : ""}</span>
           </li>
         ))}
       </ul>
@@ -814,7 +815,7 @@ function RunTriageNow({ i, onQueued }: { i: Detail; onQueued: () => void }) {
     setMsg(null);
     try {
       const r = await triage.runNow(i.id);
-      setMsg(`queued for ${r.profile}`);
+      setMsg(tr("queued for {profile}", { profile: r.profile }));
       onQueued();
     } catch (e) {
       setMsg((e as Error).message);
@@ -824,7 +825,7 @@ function RunTriageNow({ i, onQueued }: { i: Detail; onQueued: () => void }) {
   };
   return (
     <div><dt></dt><dd>
-      <button className="btn-ghost btn-sm" disabled={busy} onClick={run}><Icon name="sparkle" size={13} /> {(i.triage_jobs ?? []).length ? "Triage again" : "Run triage now"}</button>
+      <button className="btn-ghost btn-sm" disabled={busy} onClick={run}><Icon name="sparkle" size={13} /> {(i.triage_jobs ?? []).length ? tr("Triage again") : tr("Run triage now")}</button>
       {msg && <span className="muted small"> {msg}</span>}
     </dd></div>
   );

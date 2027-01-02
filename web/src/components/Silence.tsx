@@ -9,8 +9,10 @@
 import { useState } from "react";
 import type { SilenceState } from "../api";
 import { Link, useMe } from "../app";
-import { fromLocalInput, parseTs, relative, toLocalInput, wall } from "../time";
+import { fromLocalInput, left, parseTs, relative, toLocalInput, wall } from "../time";
 import { Icon } from "./Icon";
+import { T } from "../i18n/T";
+import { tr } from "../i18n";
 
 export const MORNING_HOUR = 8;
 
@@ -23,15 +25,15 @@ export function minutesUntilMorning(now: Date = new Date()): number {
 }
 
 const PRESETS: { key: string; label: string; minutes: () => number }[] = [
-  { key: "1h", label: "1 hour", minutes: () => 60 },
-  { key: "4h", label: "4 hours", minutes: () => 240 },
-  { key: "morning", label: `Until ${String(MORNING_HOUR).padStart(2, "0")}:00`, minutes: () => minutesUntilMorning() },
-  { key: "1d", label: "1 day", minutes: () => 1440 },
-  { key: "3d", label: "3 days", minutes: () => 3 * 1440 },
-  { key: "1w", label: "1 week", minutes: () => 7 * 1440 },
+  { key: "1h", label: tr("1 hour"), minutes: () => 60 },
+  { key: "4h", label: tr("4 hours"), minutes: () => 240 },
+  { key: "morning", label: tr("Until {time}", { time: `${String(MORNING_HOUR).padStart(2, "0")}:00` }), minutes: () => minutesUntilMorning() },
+  { key: "1d", label: tr("1 day"), minutes: () => 1440 },
+  { key: "3d", label: tr("3 days"), minutes: () => 3 * 1440 },
+  { key: "1w", label: tr("1 week"), minutes: () => 7 * 1440 },
 ];
 
-export function SilenceActions({ busy, onSilence, label = "Silence", hint }: {
+export function SilenceActions({ busy, onSilence, label = tr("Silence"), hint }: {
   busy: boolean;
   /** Does the silencing (minutes, optional reason). */
   onSilence: (minutes: number, comment: string) => void;
@@ -57,24 +59,24 @@ export function SilenceActions({ busy, onSilence, label = "Silence", hint }: {
             onClick={() => onSilence(p.minutes(), comment.trim())}>{p.label}</button>
         ))}
         <button type="button" className={`btn-ghost btn-sm${custom ? " active" : ""}`} disabled={busy}
-          onClick={() => setCustom((c) => !c)}>Until a date…</button>
+          onClick={() => setCustom((c) => !c)}>{tr("Until a date…")}</button>
       </div>
       {custom && (
         <form className="silence-custom" onSubmit={(e) => {
           e.preventDefault();
           if (minutes >= 1 && !tooLong) onSilence(minutes, comment.trim());
         }}>
-          <label>Until
+          <label>{tr("Until")}
             <input type="datetime-local" value={until} required min={toLocalInput(new Date(now + 60_000))}
               max={toLocalInput(latest)} onChange={(e) => setUntil(e.target.value)} />
           </label>
-          <label><span>Why <span className="muted small">(optional)</span></span>
+          <label><span><T k="Why <s>(optional)</s>" c={{ s: (kids) => <span className="muted small">{kids}</span> }} /></span>
             <input value={comment} maxLength={2000} onChange={(e) => setComment(e.target.value)}
-              placeholder="known issue, fix planned Monday" />
+              placeholder={tr("known issue, fix planned Monday")} />
           </label>
           <div className="silence-custom-go">
-            <button className="btn-primary btn-sm" disabled={busy || !(minutes >= 1) || tooLong}>Silence</button>
-            {tooLong && <span className="small error">At most {maxDays} days.</span>}
+            <button className="btn-primary btn-sm" disabled={busy || !(minutes >= 1) || tooLong}>{tr("Silence")}</button>
+            {tooLong && <span className="small error">{tr("At most {maxDays} days.", { maxDays })}</span>}
           </div>
         </form>
       )}
@@ -95,7 +97,7 @@ export function SilencedNotice({ silence, now, resolved, canEnd, busy, onEnd }: 
   const n = silence.silences.length;
   const end = () => {
     // A silence made on the Silences page for a whole group may be one of them — say so.
-    if (n > 1 && !window.confirm(`This ends all ${n} silences that cover it, including any that cover other alerts too.`)) return;
+    if (n > 1 && !window.confirm(tr("This ends all {n} silences that cover it, including any that cover other alerts too.", { n }))) return;
     onEnd();
   };
   return (
@@ -103,19 +105,18 @@ export function SilencedNotice({ silence, now, resolved, canEnd, busy, onEnd }: 
       <Icon name="bellOff" size={15} />
       <div className="silenced-text">
         <div>
-          <strong>Silenced until {wall(silence.until)}</strong>{" "}
-          <span className="muted">({relative(silence.until, now)})</span> by {silence.by}
+          <T k="<b>Silenced until {time}</b> <s>({when})</s> by {by}" c={{ b: (kids) => <strong>{kids}</strong>, s: (kids) => <span className="muted">{kids}</span> }} v={{ time: wall(silence.until), when: relative(silence.until, now), by: silence.by }} />
         </div>
         {silence.comment && <div className="small">“{silence.comment}”</div>}
         <div className="small muted">
-          {resolved ? "If it flaps back, nobody is paged." : "Nothing about it is sent and escalation is on hold."}
-          {n > 1 && ` ${n} silences cover it.`}{" "}
-          <Link to={`/silences?highlight=${encodeURIComponent(silence.silences[0]?.id ?? "")}`}>See on Silences</Link>
+          {resolved ? tr("If it flaps back, nobody is paged.") : tr("Nothing about it is sent and escalation is on hold.")}
+          {n > 1 && (" " + tr("{n} silences cover it.", { n }))}{" "}
+          <Link to={`/silences?highlight=${encodeURIComponent(silence.silences[0]?.id ?? "")}`}>{tr("See on Silences")}</Link>
         </div>
       </div>
       {canEnd && (
         <button type="button" className="btn-ghost btn-sm" disabled={busy} onClick={end}>
-          <Icon name="bell" size={14} /> End silence
+          <Icon name="bell" size={14} />{" "}{tr("End silence")}
         </button>
       )}
     </div>
@@ -126,8 +127,8 @@ export function SilencedNotice({ silence, now, resolved, canEnd, busy, onEnd }: 
 export function SilencedBadge({ silence, now }: { silence: SilenceState | null | undefined; now: number }) {
   if (!silence) return null;
   return (
-    <span className="badge neutral" title={`Silenced by ${silence.by} until ${wall(silence.until)}`}>
-      silenced · {relative(silence.until, now).replace(/^in /, "")} left
+    <span className="badge neutral" title={tr("Silenced by {by} until {time}", { by: silence.by, time: wall(silence.until) })}>
+      {tr("silenced · {time} left", { time: left(silence.until, now) })}
     </span>
   );
 }

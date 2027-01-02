@@ -9,6 +9,7 @@ import json
 from dataclasses import dataclass
 
 from . import matchers
+from ..i18n import text
 
 
 @dataclass
@@ -25,13 +26,13 @@ class RouteView:
 def explain(route: RouteView, labels: dict[str, str], integration_id: str) -> tuple[bool, str]:
     """(matches, why) — the "why" is what the routing tester shows."""
     if not route.enabled:
-        return False, "disabled"
+        return False, text("disabled##route")
     if route.integration_ids is not None and integration_id not in route.integration_ids:
-        return False, "not from one of this route's integrations"
+        return False, text("not from one of this route's integrations")
     for m in route.matchers:
         if not matchers.match_one(m, labels):
-            return False, f"{matchers.describe([m])} does not match"
-    return True, "all matchers match" if route.matchers else "catch-all (no matchers)"
+            return False, text("{matcher} does not match", matcher=matchers.describe([m]))
+    return True, text("all matchers match") if route.matchers else text("catch-all (no matchers)")
 
 
 def pick(routes: list[RouteView], labels: dict[str, str], integration_id: str) -> RouteView | None:

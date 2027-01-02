@@ -27,6 +27,7 @@ from sqlalchemy import func
 from . import config as cfg
 from . import exposure, ratelimit
 from .db import SessionLocal
+from .i18n import of_reader, say, text
 from .models import ApiToken, Device, Integration, User, aware, now
 
 logger = logging.getLogger(__name__)
@@ -74,7 +75,7 @@ def validate_scopes(requested: list[str] | None) -> tuple[list[str], str]:
         elif s not in clean:
             clean.append(s)
     if unknown:
-        return [], f"unknown scope(s): {', '.join(sorted(unknown))}. Valid: {', '.join(SCOPES)}"
+        return [], text("unknown scope(s): {names}. Valid: {valid}", names=", ".join(sorted(unknown)), valid=", ".join(SCOPES))
     if not clean:
         return [], "at least one scope is required"
     return clean, ""
@@ -210,7 +211,7 @@ def require(scope: str):
                 return jsonify({"code": 401, "message": "missing or invalid credentials"}), 401
             # OX Agent: Broken Access Control prevented — scope checked on every API request
             if not ident.can(scope):
-                return jsonify({"code": 403, "message": f"requires the '{scope}' scope"}), 403
+                return jsonify({"code": 403, "message": say(of_reader(), text("requires the '{scope}' scope", scope=scope))}), 403
             g.identity = ident
             return fn(*args, **kwargs)
 

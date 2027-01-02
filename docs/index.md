@@ -24,7 +24,7 @@ You run Shorthop yourself. Your alerts never leave your servers.
 - [Kubernetes (Helm)](install/kubernetes.md) — two or more replicas, for production.
 
 Then: [first steps](getting-started.md) → [connect Prometheus](connect/prometheus.md) →
-[phones](phones.md).
+[phones](phones.md). Not in English? See [languages](languages.md).
 
 ## How it fits together
 

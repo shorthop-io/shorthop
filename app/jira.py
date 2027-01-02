@@ -43,6 +43,7 @@ from sqlalchemy import select
 from . import delivery
 from .db import SessionLocal
 from .models import Channel, Incident, JiraIssue, Notification, now
+from .i18n import text
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +70,7 @@ class JiraError(Exception):
 def _auth_header(config: dict) -> str:
     token = config.get("api_token") or ""
     if not token:
-        raise JiraError("the channel has no API token")
+        raise JiraError(text("the channel has no API token"))
     if config.get("email"):
         raw = f"{config['email']}:{token}".encode()
         return "Basic " + base64.b64encode(raw).decode()
@@ -78,9 +79,9 @@ def _auth_header(config: dict) -> str:
 
 def api(config: dict, method: str, path: str, action: str, json: dict | None = None) -> dict:
     site = str(config.get("site") or "").rstrip("/")
-    err = delivery.webhook_destination_error(site)
+    err = delivery.webhook_destination_error(site, text("the Jira site"))
     if err:
-        raise JiraError(err.replace("the webhook URL", "the Jira site"))
+        raise JiraError(err)
     headers = {"Authorization": _auth_header(config), "Accept": "application/json",
                "Content-Type": "application/json", "User-Agent": "shorthop"}
     try:
@@ -88,7 +89,7 @@ def api(config: dict, method: str, path: str, action: str, json: dict | None = N
                                 timeout=TIMEOUT, allow_redirects=False)
     except requests.RequestException as e:
         CALLS.labels(action, "error").inc()
-        raise JiraError(f"could not reach Jira ({type(e).__name__})") from None
+        raise JiraError(text("could not reach Jira ({kind})", kind=type(e).__name__)) from None
     if not 200 <= resp.status_code < 300:
         CALLS.labels(action, "error").inc()
         raise JiraError(_explain(resp))
@@ -103,8 +104,8 @@ def api(config: dict, method: str, path: str, action: str, json: dict | None = N
 
 def _explain(resp) -> str:
     """Jira's own reason, which names the field it refused — far more useful than the code."""
-    hint = {401: "the email/token was refused", 403: "the account may not do this",
-            404: "not found (site, project or issue)"}.get(resp.status_code, "")
+    hint = {401: text("the email/token was refused"), 403: text("the account may not do this"),
+            404: text("not found (site, project or issue)")}.get(resp.status_code, "")
     detail = ""
     try:
         body = resp.json()
@@ -113,11 +114,11 @@ def _explain(resp) -> str:
         detail = "; ".join(str(p) for p in parts)
     except ValueError:
         detail = (resp.text or "").strip().replace("\n", " ")
-    msg = f"Jira answered HTTP {resp.status_code}"
+    msg = text("Jira answered HTTP {code}", code=resp.status_code)
     if hint:
-        msg += f" — {hint}"
+        msg = text("{msg} — {hint}", msg=msg, hint=hint)
     if detail:
-        msg += f": {detail[:300]}"
+        msg = text("{msg}: {detail}", msg=msg, detail=detail[:300])
     return msg
 
 
@@ -173,7 +174,7 @@ def touch(db, incident_id: str, line: str | None) -> None:
 def _channel(db, n: Notification) -> Channel:
     ch = db.get(Channel, n.channel_id) if n.channel_id else None
     if ch is None:
-        raise JiraError("the channel no longer exists")
+        raise JiraError(text("the channel no longer exists"))
     return ch
 
 
@@ -201,8 +202,7 @@ def _transition_done(config: dict, key: str) -> None:
         pick = next((t for t in options if str(t.get("name", "")).lower() == wanted), None)
         if pick is None:
             names = ", ".join(t.get("name", "?") for t in options) or "none"
-            raise JiraError(f"{key} has no transition named '{config['done_transition']}' "
-                            f"from its current status (available: {names})")
+            raise JiraError(text("{key} has no transition named '{done_transition}' from its current status (available: {names})", key=key, done_transition=config['done_transition'], names=names))
     else:
         pick = next((t for t in options if ((t.get("to") or {}).get("statusCategory") or {})
                      .get("key") == "done"), None)
@@ -233,7 +233,7 @@ def deliver(db, n: Notification, inc: Incident) -> None:
         created = api(config, "POST", "/rest/api/2/issue", "create", {"fields": fields})
         key = created.get("key")
         if not key or not ISSUE_KEY.fullmatch(key):
-            raise JiraError("Jira created an issue but did not say its key")
+            raise JiraError(text("Jira created an issue but did not say its key"))
         row = JiraIssue(incident_id=inc.id, channel_id=ch.id, issue_key=key,
                         issue_url=issue_url(config, key), pending_comments=[])
         db.add(row)
@@ -256,8 +256,7 @@ def send_test(channel: Channel) -> str:
     types = [t.get("name") for t in project.get("issueTypes") or []]
     wanted = config.get("issue_type") or "Task"
     if types and wanted not in types:
-        raise JiraError(f"project {project.get('key')} has no issue type '{wanted}' "
-                        f"(it has: {', '.join(t for t in types if t)})")
+        raise JiraError(text("project {value} has no issue type '{wanted}' (it has: {names})", value=project.get('key'), wanted=wanted, names=', '.join((t for t in types if t))))
     who = me.get("emailAddress") or me.get("displayName") or me.get("name") or "?"
     return f"signed in as {who}; project {project.get('key')} ({project.get('name')}) accepts '{wanted}'"
 
@@ -287,7 +286,7 @@ def refresh_dirty(limit: int = 30) -> int:
         ch = db.get(Channel, r.channel_id) if r.channel_id else None
         try:
             if ch is None or not ch.enabled:
-                raise JiraError("the channel was deleted or disabled")
+                raise JiraError(text("the channel was deleted or disabled"))
             _flush(ch.config or {}, r)
             r.dirty, r.attempts, r.error, r.updated_at = False, 0, None, now()
         except JiraError as e:
@@ -318,36 +317,34 @@ def clean_config(config: dict, old: dict | None, mask: str) -> dict:
     site = str(config.get("site") or "").strip().rstrip("/")
     parsed = urlparse(site)
     if parsed.scheme not in ("http", "https") or not parsed.hostname or len(site) > 300:
-        raise ValueError("config.site: your Jira's address, e.g. https://acme.atlassian.net")
+        raise ValueError(text("config.site: your Jira's address, e.g. https://acme.atlassian.net"))
     if parsed.query or parsed.fragment or parsed.path.strip("/").count("/") > 0:
         # One path segment is a Data Center context path (https://host/jira); anything deeper
         # is a pasted board or issue link, and every API call would then 404.
-        raise ValueError("config.site: the site's address only, not a board or issue link")
-    err = delivery.webhook_destination_error(site)
+        raise ValueError(text("config.site: the site's address only, not a board or issue link"))
+    err = delivery.webhook_destination_error(site, text("the Jira site"))
     if err:
-        raise ValueError(f"config.site: {err.replace('the webhook URL', 'the site')}")
+        raise ValueError(text("config.site: {why}", why=err))
     email = str(config.get("email") or "").strip()
     if email and ("@" not in email or len(email) > 254):
-        raise ValueError("config.email: the Atlassian account's email (Jira Cloud), "
-                         "or empty for a Data Center personal access token")
+        raise ValueError(text("config.email: the Atlassian account's email (Jira Cloud), or empty for a Data Center personal access token"))
     token = str(config.get("api_token") or "")
     if token == mask:
         token = (old or {}).get("api_token") or ""
         if not token:
-            raise ValueError("config.api_token: there is no stored token to keep")
+            raise ValueError(text("config.api_token: there is no stored token to keep"))
     if not token or len(token) > 1000 or "\n" in token or "\r" in token:
-        raise ValueError("config.api_token: an Atlassian API token (Cloud) or personal "
-                         "access token (Data Center)")
+        raise ValueError(text("config.api_token: an Atlassian API token (Cloud) or personal access token (Data Center)"))
     project = str(config.get("project_key") or "").strip().upper()
     if not PROJECT_KEY.fullmatch(project):
-        raise ValueError("config.project_key: the project's key, e.g. OPS")
+        raise ValueError(text("config.project_key: the project's key, e.g. OPS"))
     issue_type = str(config.get("issue_type") or "Task").strip()[:60] or "Task"
     labels = config.get("labels") or []
     if isinstance(labels, str):
         labels = [x for x in re.split(r"[,\s]+", labels) if x]
     if not isinstance(labels, list) or len(labels) > 10 or not all(
             isinstance(x, str) and LABEL.fullmatch(x) for x in labels):
-        raise ValueError("config.labels: up to 10 labels, without spaces")
+        raise ValueError(text("config.labels: up to 10 labels, without spaces"))
     out = {"site": site, "api_token": token, "project_key": project, "issue_type": issue_type,
            "labels": labels}
     if email:

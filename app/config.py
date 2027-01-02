@@ -85,6 +85,9 @@ SESSION_COOKIE_SECURE = os.getenv("SESSION_COOKIE_SECURE", "true").lower() == "t
 # The address people open the web UI at, e.g. https://oncall.example.com — used for links in
 # notifications and MCP output.
 PUBLIC_URL = os.getenv("PUBLIC_URL", "").rstrip("/")
+# The language of shared channels, and of pages and email to people who have not chosen their own.
+# Overridable on the admin Settings page.
+DEFAULT_LANGUAGE = os.getenv("DEFAULT_LANGUAGE", "en")
 
 # First admin on an empty install. Only consulted while the users table is EMPTY, so it
 # can stay set forever without re-creating anyone. Signs in with SSO (or a password set
@@ -204,8 +207,8 @@ EXPO_ACCESS_TOKEN = os.getenv("EXPO_ACCESS_TOKEN", "")
 RELAY_URL = os.getenv("RELAY_URL", "")
 RELAY_KEY = os.getenv("RELAY_KEY", "")
 # Whether a page through the relay carries the incident's title and summary, so the lock screen
-# says WHAT fired or resolved. Off = the relay only ever gets an incident id and the phone shows
-# a generic "an incident needs your attention". Overridable on the admin Settings page.
+# says WHAT fired or resolved. Off = the relay only ever gets an incident id and a language, and the
+# phone shows a generic "an incident needs your attention". Overridable on the admin Settings page.
 RELAY_SEND_CONTENT = os.getenv("RELAY_SEND_CONTENT", "true").lower() == "true"
 # How often the leader tells the relay which phones checked in, and reads back its warnings.
 RELAY_SYNC_INTERVAL_SECONDS = int(os.getenv("RELAY_SYNC_INTERVAL_SECONDS", "3600"))

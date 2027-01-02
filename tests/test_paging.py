@@ -22,7 +22,7 @@ def outbox(monkeypatch):
     monkeypatch.setattr(delivery, "send_email",
                         lambda to, subject, body: sent["email"].append((to, subject, body)))
     monkeypatch.setattr(delivery, "send_webhook",
-                        lambda config, body, secret: sent["webhook"].append((config["url"], body, secret)))
+                        lambda config, body, secret, lang="en": sent["webhook"].append((config["url"], body, secret)))
     return sent
 
 

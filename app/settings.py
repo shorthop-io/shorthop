@@ -1,4 +1,4 @@
-"""Settings an admin changes at runtime: the Prometheus host allowlist, the webhook private-host
+"""Settings an admin changes at runtime: the default language, the Prometheus host allowlist, the webhook private-host
 exemptions, SMTP, the push relay, the Slack app and the incident levels.
 
 Each setting has an environment variable (app/config.py) as its DEFAULT; a row in `settings`
@@ -19,11 +19,13 @@ from dataclasses import dataclass
 from . import config as cfg
 from .core import levels as lv
 from .db import SessionLocal
+from .i18n import known
 from .models import Setting, now
 
 # key -> (environment variable, getter for the env default). The getter reads `cfg` at call
 # time, so a test that monkeypatches cfg still sees its value.
 SPECS = {
+    "default_language": ("DEFAULT_LANGUAGE", lambda: known(cfg.DEFAULT_LANGUAGE) or "en"),
     "prometheus_allowed_hosts": ("PROMETHEUS_ALLOWED_HOSTS", lambda: list(cfg.PROMETHEUS_ALLOWED_HOSTS)),
     "webhook_private_hosts": ("WEBHOOK_PRIVATE_HOSTS", lambda: list(cfg.WEBHOOK_PRIVATE_HOSTS)),
     "smtp_host": ("SMTP_HOST", lambda: cfg.SMTP_HOST),

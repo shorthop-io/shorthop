@@ -11,6 +11,7 @@ import requests
 import yaml
 
 from . import settings
+from .i18n import text
 
 TIMEOUT = 10
 MAX_BYTES = 20 * 1024 * 1024
@@ -25,14 +26,13 @@ def check_url(url: str) -> str:
     url = (url or "").strip().rstrip("/")
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise PrometheusError("use an http(s) URL, e.g. http://prometheus.monitoring:9090")
+        raise PrometheusError(text("use an http(s) URL, e.g. http://prometheus.monitoring:9090"))
     if parsed.username or parsed.password:
-        raise PrometheusError("the URL must not carry credentials")
+        raise PrometheusError(text("the URL must not carry credentials"))
     allowed = settings.prometheus_allowed_hosts()
     if parsed.hostname.lower() not in allowed:
         raise PrometheusError(
-            f"host '{parsed.hostname}' is not allowed; allowed: {', '.join(allowed) or 'none'} "
-            "(Settings → Prometheus hosts)")
+            text("host '{hostname}' is not allowed; allowed: {names} (Settings → Prometheus hosts)", hostname=parsed.hostname, names=', '.join(allowed) or 'none'))
     return url
 
 
@@ -42,22 +42,22 @@ def _get_json(base: str, path: str) -> dict:
     allowed = settings.prometheus_allowed_hosts()
     # OX Agent: SSRF prevented by hostname allowlist (Settings / PROMETHEUS_ALLOWED_HOSTS), checked here
     if parsed.scheme not in ("http", "https") or (parsed.hostname or "").lower() not in allowed:
-        raise PrometheusError("Prometheus host is not allowed")
+        raise PrometheusError(text("Prometheus host is not allowed"))
     try:
         resp = requests.get(url, timeout=TIMEOUT, allow_redirects=False, stream=True)
         body = resp.raw.read(MAX_BYTES + 1, decode_content=True)
     except requests.RequestException as e:
-        raise PrometheusError(f"could not reach Prometheus ({type(e).__name__})") from None
+        raise PrometheusError(text("could not reach Prometheus ({kind})", kind=type(e).__name__)) from None
     if resp.status_code != 200:
-        raise PrometheusError(f"Prometheus answered HTTP {resp.status_code}")
+        raise PrometheusError(text("Prometheus answered HTTP {code}", code=resp.status_code))
     if len(body) > MAX_BYTES:
-        raise PrometheusError("Prometheus response too large")
+        raise PrometheusError(text("Prometheus response too large"))
     try:
         data = json.loads(body)
     except ValueError:
-        raise PrometheusError("Prometheus did not answer JSON") from None
+        raise PrometheusError(text("Prometheus did not answer JSON")) from None
     if data.get("status") != "success":
-        raise PrometheusError("Prometheus reported an error")
+        raise PrometheusError(text("Prometheus reported an error"))
     return data.get("data") or {}
 
 
@@ -75,5 +75,5 @@ def external_label_names(base: str) -> set[str]:
     try:
         conf = yaml.safe_load(data.get("yaml") or "") or {}
     except yaml.YAMLError:
-        raise PrometheusError("could not read Prometheus's config") from None
+        raise PrometheusError(text("could not read Prometheus's config")) from None
     return set(((conf.get("global") or {}).get("external_labels") or {}).keys())

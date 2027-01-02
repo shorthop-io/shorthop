@@ -24,8 +24,7 @@ also says when an alert there matches.
   person.
 - **What fixed it?** is asked when you resolve, and can be filled in or corrected afterwards. The next
   person paged for the same alert reads it first.
-- **Tell customers** posts to your public [status page](status.md#tell-customers), once you have one
-  (coming soon).
+- **Tell customers** posts to your public [status page](status.md#tell-customers), once you have one.
 
 Below that: the [runbook](connect/runbooks.md), the history (how often it fired before and what fixed
 it), the timeline with everybody's notes, and **Who was told**, with whether each page arrived. When an

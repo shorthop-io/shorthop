@@ -25,3 +25,16 @@ DATABASE_URL=sqlite:///demo.db SESSION_COOKIE_SECURE=false .venv/bin/python scri
 DATABASE_URL=sqlite:///demo.db SESSION_COOKIE_SECURE=false SECRET_KEY=dev PORT=8099 .venv/bin/python main.py &
 cd web && npm run build && SHORTHOP_URL=http://localhost:8099 node scripts/render.mjs
 ```
+
+### Languages
+
+Texts are written in English inside `tr("…")`; the other languages are one file each in
+`web/src/i18n/`. The build fails when a translation is missing.
+
+What the server sends (push, texts, calls, email, Slack) has its words in `app/i18n.py`; a test fails when one
+is missing. A new language also needs a voice at each provider in `app/telephony.py`.
+
+```bash
+cd web && node scripts/i18n.mjs --missing fr          # what is left to translate, as JSON
+SHORTHOP_LANG=fr SHORTHOP_URL=http://localhost:8099 node scripts/render.mjs
+```

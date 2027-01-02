@@ -10,10 +10,11 @@ from dataclasses import dataclass
 from prometheus_client import Counter
 from sqlalchemy import func, select
 
-from . import config as cfg
+from . import config as cfg, i18n
 from . import locks
 from .core import enrich, identity, matchers
 from .db import SessionLocal
+from .i18n import count, said, text, Text
 from .models import Integration, LabelRule, Occurrence, Silence, TimelineEvent, aware, now
 
 logger = logging.getLogger(__name__)
@@ -242,14 +243,14 @@ def sweep_expired() -> int:
 def get(occurrence_id: str) -> Occurrence:
     occ = SessionLocal.get(Occurrence, occurrence_id)
     if occ is None:
-        raise LookupError("alert not found")
+        raise LookupError(text("alert not found"))
     return occ
 
 
 def acknowledge(occurrence_id: str, actor: str) -> Occurrence:
     occ = get(occurrence_id)
     if occ.resolved_at is not None:
-        raise AlertError("this alert is already resolved")
+        raise AlertError(text("this alert is already resolved"))
     if occ.status != "acknowledged":
         occ.status = "acknowledged"
         occ.acked_at = now()
@@ -266,7 +267,7 @@ def resolve(occurrence_id: str, actor: str, category: str | None = None,
     """Resolve by hand. If the condition is still true the sender re-sends it and a NEW
     occurrence opens — that is the correct answer, not a bug: the problem came back."""
     if category and category not in RESOLUTION_CATEGORIES:
-        raise AlertError(f"unknown category; use one of: {', '.join(RESOLUTION_CATEGORIES)}")
+        raise AlertError(text("unknown category; use one of: {names}", names=', '.join(RESOLUTION_CATEGORIES)))
     occ = get(occurrence_id)
     if occ.resolved_at is not None:
         # Already closed (often by the sender, seconds earlier): still record WHAT FIXED IT,
@@ -295,9 +296,9 @@ NOTE_KINDS = ("note", "suggestion")
 def check_note(text: str, kind: str) -> str:
     text = (text or "").strip()
     if not text:
-        raise AlertError("note is empty")
+        raise AlertError(i18n.text("note is empty"))
     if kind not in NOTE_KINDS:
-        raise AlertError(f"kind must be one of {', '.join(NOTE_KINDS)}")
+        raise AlertError(i18n.text("kind must be one of {names}", names=', '.join(NOTE_KINDS)))
     return text
 
 
@@ -390,21 +391,18 @@ def with_silence_state(rows, silences: list[Silence] | None = None):
     return rows
 
 
-def span_text(minutes: int) -> str:
+def span_text(minutes: int) -> Text:
     """45 min · 4 h · 1 day · 3 days 6 h — how long a silence lasts, in words."""
     m = int(minutes)
     if m < 60:
-        return f"{m} min"
+        return text("{m} min", m=m)
     days, rest = divmod(m, 1440)
     hours, mins = divmod(rest, 60)
-    parts = []
-    if days:
-        parts.append(f"{days} day" + ("" if days == 1 else "s"))
-    if hours:
-        parts.append(f"{hours} h")
-    if mins and not days:
-        parts.append(f"{mins} min")
-    return " ".join(parts)
+    rest = " ".join(([f"{hours} h"] if hours else []) + ([f"{mins} min"] if mins and not days else []))
+    if not days:
+        return text("{rest}", rest=rest)
+    span = count("{n} day", "{n} days", days)
+    return text("{days} {rest}", days=span, rest=rest) if rest else span
 
 
 def history(signature: str, exclude_id: str | None = None, limit: int = 20) -> dict:
@@ -437,7 +435,7 @@ def create_silence(raw_matchers, starts_at: dt.datetime | None, ends_at: dt.date
     try:
         clean = matchers.validate(raw_matchers)
     except matchers.MatcherError as e:
-        raise AlertError(str(e)) from None
+        raise AlertError(said(e)) from None
     # A reason is welcome, never required: at 3 am the person who knows it can wait wants to
     # press Silence and go back to sleep. Who made it and when are always recorded. (MCP still
     # requires one — an assistant must say why it muted something.)
@@ -446,12 +444,12 @@ def create_silence(raw_matchers, starts_at: dt.datetime | None, ends_at: dt.date
     starts = aware(starts_at) or t
     ends = aware(ends_at)
     if ends is None or ends <= starts:
-        raise AlertError("ends_at must be after starts_at")
+        raise AlertError(text("ends_at must be after starts_at"))
     if ends <= t:
-        raise AlertError("ends_at is in the past")
+        raise AlertError(text("ends_at is in the past"))
     cap = max_duration or dt.timedelta(days=cfg.MAX_SILENCE_DAYS)
     if ends - starts > cap:
-        raise AlertError(f"a silence may last at most {cap}")
+        raise AlertError(text("a silence may last at most {cap}", cap=cap))
     s = Silence(matchers=clean, starts_at=starts, ends_at=ends, comment=comment[:2000],
                 created_by=actor, team_id=team_id)
     SessionLocal.add(s)
@@ -467,9 +465,9 @@ def silence_alert(occurrence_id: str, actor: str, minutes: int,
     occ = get(occurrence_id)
     labels = {k: v for k, v in (occ.signature_labels or {}).items() if v}
     if not labels:
-        raise AlertError("this alert has no labels to silence on — make a silence on the Silences page")
+        raise AlertError(text("this alert has no labels to silence on — make a silence on the Silences page"))
     if not 1 <= int(minutes) <= cfg.MAX_SILENCE_DAYS * 24 * 60:
-        raise AlertError(f"silence for 1 minute to {cfg.MAX_SILENCE_DAYS} days")
+        raise AlertError(text("silence for 1 minute to {max} days", max=cfg.MAX_SILENCE_DAYS))
     m = [{"name": k, "value": v, "isRegex": False, "isEqual": True}
          for k, v in sorted(labels.items(), key=lambda kv: (kv[0] != "alertname", kv[0]))]
     t = now()
@@ -477,7 +475,8 @@ def silence_alert(occurrence_id: str, actor: str, minutes: int,
                        team_id=occ.team_id)
     _event(occ, "silenced", actor, f"for {span_text(minutes)}"
            + (f": {comment.strip()}" if (comment or "").strip() else ""))
-    _touch_incident(occ, f":zzz: Alert {occ.alertname} silenced for {span_text(minutes)} by {actor}")
+    _touch_incident(occ, text(":zzz: Alert {alert} silenced for {span} by {who}", alert=occ.alertname,
+                              span=span_text(minutes), who=actor))
     SessionLocal.commit()
     return s
 
@@ -498,7 +497,7 @@ def end_silences(occs, actor: str) -> list[Silence]:
     "end the silence on this" means; the caller names what was ended."""
     state = silence_state(occs, active_silences())
     if state is None:
-        raise AlertError("this is not silenced")
+        raise AlertError(text("this is not silenced"))
     t = now()
     for s in state["silences"]:
         if aware(s.ends_at) > t:
@@ -511,7 +510,7 @@ def unsilence_alert(occurrence_id: str, actor: str) -> list[Silence]:
     occ = get(occurrence_id)
     ended = end_silences([occ], actor)
     _event(occ, "unsilenced", actor, f"ended {len(ended)} silence" + ("" if len(ended) == 1 else "s"))
-    _touch_incident(occ, f":bell: Silence on alert {occ.alertname} ended by {actor}")
+    _touch_incident(occ, text(":bell: Silence on alert {alert} ended by {who}", alert=occ.alertname, who=actor))
     if occ.incident_id:
         from . import incidents
         incidents.resume_after_silence(occ.incident_id)
@@ -522,7 +521,7 @@ def unsilence_alert(occurrence_id: str, actor: str) -> list[Silence]:
 def expire_silence(silence_id: str, actor: str) -> Silence:
     s = SessionLocal.get(Silence, silence_id)
     if s is None:
-        raise LookupError("silence not found")
+        raise LookupError(text("silence not found"))
     t = now()
     if aware(s.ends_at) > t:
         s.ends_at = t
@@ -536,6 +535,6 @@ def preview_silence(raw_matchers) -> list[Occurrence]:
     try:
         clean = matchers.validate(raw_matchers)
     except matchers.MatcherError as e:
-        raise AlertError(str(e)) from None
+        raise AlertError(said(e)) from None
     rows = SessionLocal.scalars(select(Occurrence).where(Occurrence.resolved_at.is_(None))).all()
     return [o for o in rows if matchers.matches(clean, o.labels or {})]

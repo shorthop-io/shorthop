@@ -33,6 +33,7 @@ from ..auth import require
 from ..db import SessionLocal
 from ..models import Integration
 from .schemas import IntegrationSchema, _In
+from ..i18n import said, text
 
 blp = Blueprint("watch", __name__, url_prefix="/api/v1",
                 description="Shorthop Watch: dead man's switch checks on the push relay")
@@ -80,29 +81,28 @@ def _relay(method: str, path: str, json: dict | None = None, params: dict | None
     try:
         resp = watch.call(method, path, json=json, params=params)
     except relay.RelayError as e:
-        abort(502, message=str(e))
+        abort(502, message=said(e))
     if resp.status_code == 204:
         return None
     if resp.status_code < 300:
         return resp.json()
     if resp.status_code == 401:
-        abort(502, message="the push relay rejected this install's key — check Settings → "
-                           "Push relay")
+        abort(502, message=text("the push relay rejected this install's key — check Settings → Push relay"))
     if resp.status_code == 402:
         exc = _PaymentRequired()
         exc.data = {"message": relay._message(resp), "errors": relay._errors(resp) or None}
         raise exc
     if resp.status_code in (403, 404, 409, 422, 429):
         abort(resp.status_code, message=relay._message(resp), errors=relay._errors(resp) or None)
-    abort(502, message=f"the push relay answered HTTP {resp.status_code}")
+    abort(502, message=text("the push relay answered HTTP {code}", code=resp.status_code))
 
 
 def _prometheus_integration(integration_id: str) -> Integration:
     row = db.get(Integration, integration_id)
     if row is None or row.archived_at is not None:
-        abort(404, message="integration not found")
+        abort(404, message=text("integration not found"))
     if row.kind != "prometheus":
-        abort(422, message="only a Prometheus integration has a Watchdog to forward")
+        abort(422, message=text("only a Prometheus integration has a Watchdog to forward"))
     return row
 
 
@@ -112,7 +112,7 @@ def _bound_to(check_id: str) -> Integration | None:
 
 def _bind(row: Integration, check_id: str, ping_url: str) -> None:
     if not watch.valid_ping_url(ping_url):
-        abort(502, message="the push relay returned a ping URL this server does not accept")
+        abort(502, message=text("the push relay returned a ping URL this server does not accept"))
     row.watch_check_id, row.watch_ping_url, row.watch_forwarded_at = check_id, ping_url, None
 
 
@@ -147,11 +147,11 @@ def create_check(payload):
     if payload.get("integration_id"):
         integ = _prometheus_integration(payload["integration_id"])
         if integ.watch_check_id:
-            abort(409, message=f"{integ.name} already forwards its Watchdog to a Watch check")
+            abort(409, message=text("{name} already forwards its Watchdog to a Watch check", name=integ.name))
         payload["interval_s"] = payload.get("interval_s") or 60
         payload["grace_s"] = payload.get("grace_s") or watch.default_grace_s()
     if not payload.get("interval_s"):
-        abort(422, message="interval_s: how often the check is pinged, in seconds")
+        abort(422, message=text("interval_s: how often the check is pinged, in seconds"))
     # Absent stays absent (the relay's default); renotify_s may be an explicit null (= never).
     body = {k: payload[k] for k in _FIELDS
             if k in payload and (payload[k] is not None or k == "renotify_s")}
@@ -236,7 +236,7 @@ def bind_integration(payload, integration_id):
     integ = _prometheus_integration(integration_id)
     other = _bound_to(payload["check_id"])
     if other is not None and other.id != integ.id:
-        abort(409, message=f"that check already receives {other.name}'s Watchdog")
+        abort(409, message=text("that check already receives {name}'s Watchdog", name=other.name))
     out = _relay("POST", f"/checks/{payload['check_id']}/rotate")
     _bind(integ, out["id"], out["ping_url"])
     db.commit()

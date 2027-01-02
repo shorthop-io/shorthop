@@ -2,18 +2,19 @@ import { api } from "../api";
 import { useNow, usePoll } from "../app";
 import { ErrorNotice } from "../components/ui";
 import { relative, wall } from "../time";
+import { tr } from "../i18n";
 
 export function Audit() {
   const now = useNow(60000);
   const { data, error } = usePoll(() => api.audit(), []);
   return (
     <div className="page">
-      <div className="section-head"><h2>Audit log</h2></div>
-      <p className="glance">Who did what — sign-ins, acknowledgements, silences, tokens, and every MCP tool call. The latest 500.</p>
+      <div className="section-head"><h2>{tr("Audit log")}</h2></div>
+      <p className="glance">{tr("Who did what — sign-ins, acknowledgements, silences, tokens, and every MCP tool call. The latest 500.")}</p>
       <ErrorNotice>{error}</ErrorNotice>
       <div className="table-wrap">
         <table>
-          <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Target</th><th>Detail</th></tr></thead>
+          <thead><tr><th>{tr("When")}</th><th>{tr("Who")}</th><th>{tr("Action")}</th><th>{tr("Target")}</th><th>{tr("Detail")}</th></tr></thead>
           <tbody>
             {(data ?? []).map((e) => (
               <tr key={e.id}>

@@ -21,8 +21,9 @@ from typing import Any
 
 import requests
 
-from . import config as cfg
+from . import config as cfg, i18n
 from . import delivery
+from .i18n import text
 
 DEFAULT_MODELS = {"anthropic": "claude-opus-5-5", "openai_compatible": ""}
 PROVIDERS = tuple(DEFAULT_MODELS)
@@ -87,11 +88,11 @@ class Anthropic:
         self.model = model or DEFAULT_MODELS["anthropic"]
         self.effort = effort or "medium"
         if base_url:
-            err = delivery.webhook_destination_error(base_url)
+            err = delivery.webhook_destination_error(base_url, text("the model URL"))
             if err:
-                raise LlmError(err.replace("webhook URL", "model URL"), retry=False)
+                raise LlmError(err, retry=False)
         if not api_key:
-            raise LlmError("no API key on the triage profile", retry=False)
+            raise LlmError(text("no API key on the triage profile"), retry=False)
         self.client = anthropic.Anthropic(api_key=api_key, base_url=base_url or None,
                                           timeout=cfg.TRIAGE_LLM_TIMEOUT_SECONDS, max_retries=2)
         self.fallbacks = self.model in FALLBACK_MODELS and not base_url
@@ -126,19 +127,19 @@ class Anthropic:
             else:
                 resp = self.client.messages.create(**kw)
         except sdk.AuthenticationError:
-            raise LlmError("the model provider refused the API key", retry=False) from None
+            raise LlmError(i18n.text("the model provider refused the API key"), retry=False) from None
         except sdk.PermissionDeniedError:
-            raise LlmError("the API key may not use this model", retry=False) from None
+            raise LlmError(i18n.text("the API key may not use this model"), retry=False) from None
         except sdk.NotFoundError:
-            raise LlmError(f"unknown model {self.model}", retry=False) from None
+            raise LlmError(i18n.text("unknown model {model}", model=self.model), retry=False) from None
         except sdk.BadRequestError as e:
-            raise LlmError(f"the model provider rejected the request: {e.message}"[:500], retry=False) from None
+            raise LlmError(i18n.text("the model provider rejected the request: {why}", why=e.message[:450]), retry=False) from None
         except sdk.RateLimitError:
-            raise LlmError("rate limited by the model provider") from None
+            raise LlmError(i18n.text("rate limited by the model provider")) from None
         except sdk.APIStatusError as e:
-            raise LlmError(f"model provider error {e.status_code}") from None
+            raise LlmError(i18n.text("model provider error {code}", code=e.status_code)) from None
         except sdk.APIConnectionError:
-            raise LlmError("could not reach the model provider") from None
+            raise LlmError(i18n.text("could not reach the model provider")) from None
         text = "\n".join(b.text for b in resp.content if b.type == "text").strip()
         calls = [ToolCall(b.id, b.name, dict(b.input or {})) for b in resp.content if b.type == "tool_use"]
         u = resp.usage
@@ -159,12 +160,12 @@ class OpenAICompatible:
     def __init__(self, model: str | None, api_key: str | None, base_url: str | None,
                  effort: str | None):
         if not base_url:
-            raise LlmError("an OpenAI-compatible profile needs a base URL", retry=False)
+            raise LlmError(text("an OpenAI-compatible profile needs a base URL"), retry=False)
         if not model:
-            raise LlmError("an OpenAI-compatible profile needs a model name", retry=False)
-        err = delivery.webhook_destination_error(base_url)
+            raise LlmError(text("an OpenAI-compatible profile needs a model name"), retry=False)
+        err = delivery.webhook_destination_error(base_url, text("the model URL"))
         if err:
-            raise LlmError(err.replace("webhook URL", "model URL"), retry=False)
+            raise LlmError(err, retry=False)
         self.model, self.api_key = model, api_key
         self.url = base_url.rstrip("/") + "/chat/completions"
         self.system_message = None
@@ -193,20 +194,19 @@ class OpenAICompatible:
             resp = requests.post(self.url, json=body, headers=headers,
                                  timeout=cfg.TRIAGE_LLM_TIMEOUT_SECONDS, allow_redirects=False)
         except requests.RequestException as e:
-            raise LlmError(f"could not reach the model ({type(e).__name__})") from None
+            raise LlmError(text("could not reach the model ({kind})", kind=type(e).__name__)) from None
         if resp.status_code in (401, 403):
-            raise LlmError("the model endpoint refused the API key", retry=False)
+            raise LlmError(text("the model endpoint refused the API key"), retry=False)
         if resp.status_code == 429 or resp.status_code >= 500:
-            raise LlmError(f"model endpoint error {resp.status_code}")
+            raise LlmError(text("model endpoint error {code}", code=resp.status_code))
         if not 200 <= resp.status_code < 300:
-            raise LlmError(f"the model endpoint rejected the request ({resp.status_code}): "
-                           f"{resp.text[:300]}", retry=False)
+            raise LlmError(text("the model endpoint rejected the request ({code}): {value}", code=resp.status_code, value=resp.text[:300]), retry=False)
         try:
             data = resp.json()
             choice = data["choices"][0]
             msg = choice["message"]
         except (ValueError, KeyError, IndexError, TypeError):
-            raise LlmError("the model endpoint answered something that is not a chat completion",
+            raise LlmError(text("the model endpoint answered something that is not a chat completion"),
                            retry=False) from None
         calls = []
         for tc in msg.get("tool_calls") or []:
@@ -233,5 +233,5 @@ class OpenAICompatible:
 def provider(profile) -> Anthropic | OpenAICompatible:
     cls = {"anthropic": Anthropic, "openai_compatible": OpenAICompatible}.get(profile.provider or "")
     if cls is None:
-        raise LlmError(f"unknown model provider {profile.provider!r}", retry=False)
+        raise LlmError(text("unknown model provider {provider}", provider=repr(profile.provider)), retry=False)
     return cls(profile.model, profile.api_key, profile.base_url, profile.effort)

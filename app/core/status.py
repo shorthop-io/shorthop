@@ -9,6 +9,8 @@ state that a person publishes; nothing here is ever published by itself.
 """
 import datetime as dt
 
+from ..i18n import text
+
 DOWN, DEGRADED, UNKNOWN, OPERATIONAL = "down", "degraded", "unknown", "operational"
 STATES = (DOWN, DEGRADED, UNKNOWN, OPERATIONAL)  # worst first
 
@@ -42,18 +44,18 @@ def watch_state(check: dict | None, fresh: bool, impact: str) -> tuple[str, str]
     """(state, why) of a Watch check as the relay last described it. Anything but a clear
     "up" or "down" is unknown: paused, never pinged, deleted, or not heard of lately."""
     if not check:
-        return UNKNOWN, "not read from the push relay yet"
+        return UNKNOWN, text("not read from the push relay yet")
     if check.get("state") == "missing":
-        return UNKNOWN, "the Watch check no longer exists"
+        return UNKNOWN, text("the Watch check no longer exists")
     if not fresh:
-        return UNKNOWN, "the push relay could not be asked"
+        return UNKNOWN, text("the push relay could not be asked")
     if check.get("paused"):
-        return UNKNOWN, "the check is paused"
+        return UNKNOWN, text("the check is paused")
     if check.get("state") == "up":
-        return OPERATIONAL, "checking in"
+        return OPERATIONAL, text("checking in")
     if check.get("state") == "down":
-        return (DOWN if impact == "auto" else impact), "not checking in"
-    return UNKNOWN, "never pinged"
+        return (DOWN if impact == "auto" else impact), text("not checking in")
+    return UNKNOWN, text("never pinged")
 
 
 def since(state: str, previous: str | None, previous_since: dt.datetime | None,

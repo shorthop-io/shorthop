@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from app import config as cfg
-from app import delivery, incidents, push_outcomes, telephony
+from app import delivery, i18n, incidents, push_outcomes, telephony
 from app.db import SessionLocal
 from app.models import Channel, EscalationPolicy, Incident, Notification, PhoneProvider, Schedule, Team, TeamMember, now
 from tests.conftest import bearer, make_token, make_user
@@ -325,8 +325,8 @@ def test_vonage(calls):
     sms = calls.all[0]
     assert sms["url"] == "https://rest.nexmo.com/sms/json" and sms["auth"] == ("vk", "v-s3cret9")
     assert (sms["to"], sms["from"], sms["type"]) == (NUMBER[1:], "15550001111", "text")
-    telephony.send("sms", NUMBER, "Skövde", "")
-    assert calls.all[1]["type"] == "unicode"
+    telephony.send("sms", NUMBER, "Skövde", "")        # ö is in the basic SMS alphabet
+    assert (calls.all[1]["type"], calls.all[1]["text"]) == ("text", "Skövde")
     calls.answer(Resp(201, {"uuid": "x"}))
     telephony.send("voice", NUMBER, "Firing: a<b> & c", "")
     call = calls.all[2]
@@ -567,3 +567,61 @@ def test_the_one_provider_becomes_the_first(tmp_path, rows, want):
     alembic("d8c2f6a4e917")
     got = con.execute("SELECT kind, config, secrets FROM phone_providers").fetchall()
     assert [(k, json.loads(c), json.loads(s)) for k, c, s in got] == ([want] if want else [])
+
+
+# --- languages (M8) -------------------------------------------------------------------------
+
+@pytest.mark.parametrize("said,sent", [
+    ("Déclenché : disque à 94 %", "Déclenché : disque à 94 %"),      # all in the SMS alphabet
+    ("Tâche arrêtée, ça va", "Tache arretée, ca va"),                 # â, ê and ç are not
+    ("Cœur «lent»", 'Coeur "lent"'),
+    ("Łódź", "Łódź"),                                                 # Ł cannot be written without: as it is
+    ("Δίσκος", "Δίσκος"),
+])
+def test_a_text_loses_an_accent_only_when_that_makes_it_cheap(said, sent):
+    assert telephony.sms_text(said, "") == sent
+
+
+def test_vonage_sends_unicode_when_it_must(calls):
+    _setup(VONAGE)
+    calls.answer(Resp(200, {"messages": [{"status": "0"}]}))
+    telephony.send("sms", NUMBER, "Łódź", "")
+    assert calls.all[0]["type"] == "unicode"
+
+
+def test_a_french_call_has_a_french_voice(calls):
+    _setup(TWILIO)
+    telephony.send("voice", NUMBER, "Déclenché : #1 a & b", "plein", lang="fr")
+    twiml = calls.all[0]["Twiml"]
+    assert '<Say voice="Polly.Mathieu" language="fr-FR" loop="3">Ici Shorthop. ' in twiml and "a &amp; b" in twiml
+    telephony.send("voice", NUMBER, "Firing: #1", "full")
+    assert '<Say loop="3">This is Shorthop. ' in calls.all[1]["Twiml"]
+
+
+def test_a_french_call_through_vonage_and_sinch(calls):
+    _setup(VONAGE)
+    calls.answer(Resp(201, {"uuid": "x"}))
+    telephony.send("voice", NUMBER, "a & b", "", lang="fr")
+    (talk,) = calls.all[0]["json"]["ncco"]
+    assert talk["language"] == "fr-FR" and talk["text"].startswith("Ici Shorthop. a et b")
+    telephony.send("voice", NUMBER, "a & b", "")
+    assert "language" not in calls.all[1]["json"]["ncco"][0]
+    a = telephony.Account("s", "sinch", {**SINCH[1], **SINCH[2], "voice": "Brian"})
+    said = []
+    for lang in ("fr", "en"):
+        telephony.send("voice", NUMBER, "t", "b", only=a, lang=lang)
+        said.append(calls.all[-1]["json"]["commands"][0]["events"]["onAnswer"][0]["messages"][0]["say"]["voiceName"])
+    assert said == ["Celine", "Brian"]      # the chosen voice is the English one
+
+
+def test_every_language_has_a_voice_at_every_provider():
+    for lang in i18n.LANGUAGES[1:]:
+        assert lang in telephony.Twilio.VOICES and lang in telephony.Vonage.LOCALES and lang in telephony.Sinch.VOICES
+
+
+def test_a_generic_provider_is_told_the_language(calls):
+    _setup(("generic", {"call_url": "https://api.example.com/c", "send_content": False}, {}))
+    telephony.send("voice", NUMBER, "Firing: #1 Secret", "x", lang="fr")
+    said = json.loads(calls.all[0]["raw"])
+    assert said["language"] == "fr" and "un incident requiert votre attention" in said["text"].replace("\u00a0", " ")
+    assert "Secret" not in calls.all[0]["raw"].decode()

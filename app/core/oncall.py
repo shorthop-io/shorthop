@@ -17,6 +17,7 @@ the wrong person is woken.
 """
 import datetime as dt
 from zoneinfo import ZoneInfo
+from ..i18n import text
 
 UTC = dt.timezone.utc
 
@@ -168,35 +169,35 @@ def starts_at(schedule: dict) -> dt.datetime | None:
 def validate_layers(layers) -> list[dict]:
     """Normalise; raise ValueError with a caller-safe message."""
     if not isinstance(layers, list) or not layers:
-        raise ValueError("a schedule needs at least one layer")
+        raise ValueError(text("a schedule needs at least one layer"))
     if len(layers) > 10:
-        raise ValueError("at most 10 layers")
+        raise ValueError(text("at most 10 layers"))
     out = []
     for i, layer in enumerate(layers, 1):
         if not isinstance(layer, dict):
-            raise ValueError(f"layer #{i} must be an object")
+            raise ValueError(text("layer #{n} must be an object", n=i))
         users = layer.get("users") or []
         if not users or len(users) > 50:
-            raise ValueError(f"layer #{i}: 1–50 people")
+            raise ValueError(text("layer #{n}: 1–50 people", n=i))
         try:
             hours = float(layer.get("rotation_hours", 0))
         except (TypeError, ValueError):
-            raise ValueError(f"layer #{i}: rotation_hours must be a number") from None
+            raise ValueError(text("layer #{n}: rotation_hours must be a number", n=i)) from None
         if not 1 <= hours <= 24 * 28:
-            raise ValueError(f"layer #{i}: rotation between 1 hour and 4 weeks")
+            raise ValueError(text("layer #{n}: rotation between 1 hour and 4 weeks", n=i))
         try:
             start = _parse_local(str(layer.get("start", "")))
         except ValueError:
-            raise ValueError(f"layer #{i}: start must be a local date-time like 2026-10-19T09:00") from None
+            raise ValueError(text("layer #{n}: start must be a local date-time like 2026-10-19T09:00", n=i)) from None
         r = layer.get("restriction")
         if r:
             try:
                 _hm(r["start"]), _hm(r["end"])
             except (KeyError, ValueError, TypeError):
-                raise ValueError(f"layer #{i}: restriction needs start and end as HH:MM") from None
+                raise ValueError(text("layer #{n}: restriction needs start and end as HH:MM", n=i)) from None
             days = r.get("days") or list(range(7))
             if not all(isinstance(d, int) and 0 <= d <= 6 for d in days):
-                raise ValueError(f"layer #{i}: restriction days are 0 (Monday) … 6 (Sunday)")
+                raise ValueError(text("layer #{n}: restriction days are 0 (Monday) … 6 (Sunday)", n=i))
             r = {"days": sorted(set(days)), "start": r["start"], "end": r["end"]}
         out.append({"name": str(layer.get("name") or f"Layer {i}")[:100], "users": list(users),
                     "rotation_hours": hours, "start": start.isoformat(timespec="minutes"),

@@ -11,6 +11,7 @@ from ..auth import require
 from ..db import SessionLocal
 from ..models import Runbook, Team
 from .schemas import RunbookSchema, RunbookVersionSchema, _In
+from ..i18n import said, text
 
 blp = Blueprint("runbooks", __name__, url_prefix="/api/v1",
                 description="Runbooks per alert signature, and marks on AI suggestions")
@@ -57,7 +58,7 @@ def list_runbooks(args):
 def _found(signature: str) -> Runbook:
     rb = runbooks.get(signature)
     if rb is None:
-        abort(404, message="no runbook for this alert yet")
+        abort(404, message=text("no runbook for this alert yet"))
     return rb
 
 
@@ -82,11 +83,11 @@ def save_runbook(payload, signature):
         rb = runbooks.save(signature, payload["title"], payload["body"], g.identity,
                            source_event_id=payload.get("source_event_id"))
     except LookupError as e:
-        abort(404, message=str(e))
+        abort(404, message=said(e))
     except PermissionError as e:
-        abort(403, message=str(e))
+        abort(403, message=said(e))
     except AlertError as e:
-        abort(422, message=str(e))
+        abort(422, message=said(e))
     record(g.identity.name, "runbook.promote" if payload.get("source_event_id") else "runbook.save",
            target=f"{rb.alertname} v{rb.version}")
     rb.versions = runbooks.versions(rb)
@@ -108,6 +109,6 @@ def mark_suggestion(payload, event_id):
     try:
         return runbooks.mark(event_id, g.identity.name, payload["verdict"])
     except LookupError as e:
-        abort(404, message=str(e))
+        abort(404, message=said(e))
     except AlertError as e:
-        abort(422, message=str(e))
+        abort(422, message=said(e))

@@ -23,6 +23,8 @@ from sqlalchemy.exc import IntegrityError
 from . import config as cfg
 from . import ratelimit
 from .db import SessionLocal
+from . import i18n
+from .i18n import text
 from .delivery import DeliveryError, post_webhook, send_email
 from .models import Channel, Integration, Message, MessageAttachment, MessageDelivery, now
 
@@ -182,7 +184,7 @@ def render_template(template: str, m: Message) -> bytes:
 def _files(m: Message) -> list[MessageAttachment]:
     if any(a.data is None for a in m.attachments):
         # Cleared once every delivery was sent; only a retry of an old message gets here.
-        raise DeliveryError("the attachments are no longer stored")
+        raise DeliveryError(text("the attachments are no longer stored"))
     return list(m.attachments)
 
 
@@ -192,7 +194,7 @@ def _send_slack(ch: Channel, m: Message, d: MessageDelivery) -> None:
     from . import slack
     conv = (ch.config or {}).get("channel_id")
     if not conv:
-        raise DeliveryError("Slack: the channel has no Slack channel set")
+        raise DeliveryError(i18n.text("Slack: {why}", why=i18n.text("the channel has no Slack channel set")))
     files = _files(m)
     text = f"*{slack._esc(m.subject)}*\n{m.text}" if m.subject else m.text
     params = {"channel": conv, "text": text[:SLACK_MAX_TEXT], "unfurl_links": False,
@@ -211,9 +213,9 @@ def _send_slack(ch: Channel, m: Message, d: MessageDelivery) -> None:
 def _send(db, d: MessageDelivery) -> None:
     ch = db.get(Channel, d.channel_id) if d.channel_id else None
     if ch is None:
-        raise DeliveryError("the channel no longer exists")
+        raise DeliveryError(text("the channel no longer exists"))
     if not ch.enabled:
-        raise DeliveryError("the channel is disabled")
+        raise DeliveryError(text("the channel is disabled"))
     m = d.message
     if d.kind == "email":
         send_email(d.destination, m.subject or _headline(m), m.text, html=m.html,
@@ -256,7 +258,7 @@ def _deliver_one(db, d: MessageDelivery) -> None:
             SENT.labels(d.kind, "retry").inc()
     except Exception:  # noqa: BLE001
         logger.exception("message delivery %s: unexpected error", d.id)
-        d.error = "unexpected error — see Shorthop's logs"
+        d.error = text("unexpected error — see Shorthop's logs")
         d.next_attempt_at = now() + dt.timedelta(seconds=cfg.DELIVERY_RETRY_BASE_SECONDS)
         if d.attempts >= cfg.DELIVERY_MAX_ATTEMPTS:
             d.status = "failed"

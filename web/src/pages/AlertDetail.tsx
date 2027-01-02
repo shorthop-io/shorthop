@@ -7,6 +7,7 @@ import { draftFromFixes, RunbookCard, SuggestionCheck, type RunbookPrefill } fro
 import { SilenceActions, SilencedNotice } from "../components/Silence";
 import { ErrorNotice, SeverityBadge, StatusBadge } from "../components/ui";
 import { duration, relative, wall } from "../time";
+import { tr } from "../i18n";
 
 export function AlertDetail({ id }: { id: string }) {
   const navigate = useNavigate();
@@ -55,7 +56,7 @@ export function AlertDetail({ id }: { id: string }) {
   if (error && !data) {
     return <div className="page"><BackLink incidentId={null} /><ErrorNotice>{error}</ErrorNotice></div>;
   }
-  if (!data) return <div className="page"><BackLink incidentId={null} /><p className="muted">Loading…</p></div>;
+  if (!data) return <div className="page"><BackLink incidentId={null} /><p className="muted">{tr("Loading…")}</p></div>;
 
   const a = data;
   const resolved = a.status === "resolved";
@@ -77,13 +78,13 @@ export function AlertDetail({ id }: { id: string }) {
             <SeverityBadge severity={a.severity} />
             <StatusBadge alert={a} />
             <span className="muted small">
-              started {wall(a.started_at)} · {resolved ? `lasted ${duration(a.started_at, a.resolved_at, now)}` : `firing for ${duration(a.started_at, null, now)}`}
+              {tr("started {when}", { when: wall(a.started_at) })} · {resolved ? tr("lasted {duration}", { duration: duration(a.started_at, a.resolved_at, now) }) : tr("firing for {duration}", { duration: duration(a.started_at, null, now) })}
             </span>
           </div>
         </div>
         <div className="detail-links">
-          {runbook && <a className="btn-ghost btn-sm" href={runbook} target="_blank" rel="noreferrer"><Icon name="book" size={14} /> Runbook</a>}
-          {source && <a className="btn-ghost btn-sm" href={source} target="_blank" rel="noreferrer"><Icon name="chart" size={14} /> Source</a>}
+          {runbook && <a className="btn-ghost btn-sm" href={runbook} target="_blank" rel="noreferrer"><Icon name="book" size={14} />{" "}{tr("Runbook")}</a>}
+          {source && <a className="btn-ghost btn-sm" href={source} target="_blank" rel="noreferrer"><Icon name="chart" size={14} />{" "}{tr("Source")}</a>}
         </div>
       </div>
 
@@ -95,24 +96,24 @@ export function AlertDetail({ id }: { id: string }) {
         <div className="detail-col">
           {can("alerts:write") && (
             <section className="card pad">
-              <h3 className="sub">{resolved ? (fixRecorded ? "What fixed it" : "Record what fixed it") : "Respond"}</h3>
+              <h3 className="sub">{resolved ? (fixRecorded ? tr("What fixed it") : tr("Record what fixed it")) : tr("Respond")}</h3>
               {a.silence && <SilencedNotice silence={a.silence} now={now} resolved={resolved} canEnd busy={busy}
                 onEnd={() => act(async () => { await api.unsilenceAlert(a.id); return api.getAlert(a.id); })} />}
               {!resolved && a.status === "firing" && (
                 <div className="detail-actions">
                   <button className="btn-primary" disabled={busy} onClick={() => act(() => api.ack(a.id))}>
-                    <Icon name="check" size={15} /> Acknowledge
+                    <Icon name="check" size={15} />{" "}{tr("Acknowledge")}
                   </button>
                 </div>
               )}
-              {!resolved && a.status === "acknowledged" && <p className="muted small">Acknowledged by {a.acked_by} {relative(a.acked_at, now)}</p>}
+              {!resolved && a.status === "acknowledged" && <p className="muted small">{tr("Acknowledged by {acked_by} {when}", { acked_by: a.acked_by, when: relative(a.acked_at, now) })}</p>}
               <SilenceActions busy={busy}
-                label={a.silence ? "Silence longer" : resolved ? "Flapping? Silence" : "Silence"}
+                label={a.silence ? tr("Silence longer") : resolved ? tr("Flapping? Silence") : tr("Silence")}
                 onSilence={(minutes, comment) => act(async () => { await api.silenceAlert(a.id, minutes, comment); return api.getAlert(a.id); })}
-                hint={a.silence ? undefined : "Silences this alert on any pod — its labels without pod and instance."} />
+                hint={a.silence ? undefined : tr("Silences this alert on any pod — its labels without pod and instance.")} />
               {!a.silence && (
                 <p className="muted small silence-more">
-                  <button type="button" className="link-btn" onClick={() => navigate(`/silences/new?alert=${encodeURIComponent(a.id)}`)}>Silence a different set of labels…</button>
+                  <button type="button" className="link-btn" onClick={() => navigate(`/silences/new?alert=${encodeURIComponent(a.id)}`)}>{tr("Silence a different set of labels…")}</button>
                 </p>
               )}
               {resolved && fixRecorded && (
@@ -127,9 +128,9 @@ export function AlertDetail({ id }: { id: string }) {
                   () => { setNote(""); setCategory(""); });
               }}>
                 <label>
-                  {resolved ? "Category" : "Resolve as"}
+                  {resolved ? tr("Category") : tr("Resolve as")}
                   <select value={category} onChange={(e) => setCategory(e.target.value)}>
-                    <option value="">— choose —</option>
+                    <option value="">{tr("— choose —")}</option>
                     {RESOLUTION_CATEGORIES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
                   </select>
                 </label>
@@ -141,16 +142,16 @@ export function AlertDetail({ id }: { id: string }) {
                   );
                 })()}
                 <label>
-                  What fixed it?
+                  {tr("What fixed it?")}
                   <textarea rows={3} value={note} maxLength={4000} onChange={(e) => setNote(e.target.value)}
-                    placeholder="The next person paged for this alert reads this." />
+                    placeholder={tr("The next person paged for this alert reads this.")} />
                 </label>
                 <div>
                   <button className="btn-primary" disabled={busy || (resolved && !category && !note.trim())}>
-                    {resolved ? (fixRecorded ? "Update the fix" : "Save the fix") : "Resolve"}
+                    {resolved ? (fixRecorded ? tr("Update the fix") : tr("Save the fix")) : tr("Resolve")}
                   </button>
                 </div>
-                {!resolved && <p className="notice">If the condition is still true, the sender fires it again as a new occurrence.</p>}
+                {!resolved && <p className="notice">{tr("If the condition is still true, the sender fires it again as a new occurrence.")}</p>}
               </form>
             </section>
           )}
@@ -176,6 +177,6 @@ export function AlertDetail({ id }: { id: string }) {
 /** Back to the incident this alert paged as; an alert that paged nobody goes back to those. */
 function BackLink({ incidentId }: { incidentId: string | null }) {
   return incidentId
-    ? <Link to={`/incidents/${incidentId}`} className="back-link"><Icon name="chevronLeft" size={15} /> Its incident</Link>
-    : <Link to="/incidents?status=unpaged" className="back-link"><Icon name="chevronLeft" size={15} /> Not paged</Link>;
+    ? <Link to={`/incidents/${incidentId}`} className="back-link"><Icon name="chevronLeft" size={15} />{" "}{tr("Its incident")}</Link>
+    : <Link to="/incidents?status=unpaged" className="back-link"><Icon name="chevronLeft" size={15} />{" "}{tr("Not paged")}</Link>;
 }

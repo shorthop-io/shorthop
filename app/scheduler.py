@@ -53,9 +53,10 @@ from prometheus_client import Counter, Gauge
 
 from . import alerts as alert_ops
 from . import config as cfg
-from . import (delivery, incidents, jira, locks, messages, push_outcomes, ratelimit, relay, schedules, selfmon,
+from . import (delivery, i18n, incidents, jira, locks, messages, push_outcomes, ratelimit, relay, schedules, selfmon,
                slack, status, status_publish, triage, watch)
 from .db import SessionLocal
+from .i18n import tr
 
 logger = logging.getLogger(__name__)
 
@@ -242,6 +243,35 @@ def start() -> None:
     slack.start()   # Socket Mode, on every replica — Slack delivers each click to one of them
 
 
+def _unused_phone_text(lang: str, dev, owner, kind: str, when) -> tuple[str, str]:
+    whose = (tr(lang, "{name}'s phone \"{phone}\"", name=owner.name or owner.email, phone=dev.name) if owner
+             else tr(lang, "A phone, \"{phone}\",", phone=dev.name))
+    if kind == "warning":
+        date = i18n.date(lang, when, "{day} {d:02d} {month} {t:%Y}") if when else None
+        subject = (tr(lang, "[Shorthop] {phone} will stop receiving pages on {date}", phone=dev.name, date=date) if date
+                   else tr(lang, "[Shorthop] {phone} will stop receiving pages soon", phone=dev.name))
+        paragraphs = [
+            tr(lang, "{whose} has not been used with Shorthop for a month.", whose=whose),
+            tr(lang, "Unless the Shorthop app is opened on it, it is signed out of the push relay on {date} and stops "
+               "receiving pages. Opening the app once is enough.", date=date) if date else
+            tr(lang, "Unless the Shorthop app is opened on it, it is soon signed out of the push relay and stops "
+               "receiving pages. Opening the app once is enough."),
+            tr(lang, "If the phone is no longer used, unpair it in Shorthop (My account → Phones) to free its seat now.")]
+    else:
+        subject = tr(lang, "[Shorthop] {phone} was signed out and no longer receives pages", phone=dev.name)
+        if kind == "app_removed":
+            why = tr(lang, "{whose} no longer has the Shorthop app (or its notifications were reset), so it was signed "
+                     "out of the push relay.", whose=whose)
+        elif kind == "signed_out_there":
+            why = tr(lang, "{whose} was signed out on the push relay's account page.", whose=whose)
+        else:
+            why = tr(lang, "{whose} went unused for two months and was signed out of the push relay.", whose=whose)
+        paragraphs = [why + " " + tr(lang, "It receives no pages until the Shorthop app is opened on it again.")]
+    if cfg.PUBLIC_URL:
+        paragraphs.append(f"{cfg.PUBLIC_URL}/account?tab=phones")
+    return subject, "\n\n".join(paragraphs) + "\n"
+
+
 def notify_unused_phone(dev, kind: str, when) -> None:
     """Email a phone's owner and every admin that the push relay is about to sign it out
     (kind="warning", at `when`) or has: unused ("signed_out"), the app was removed
@@ -251,30 +281,11 @@ def notify_unused_phone(dev, kind: str, when) -> None:
 
     db = SessionLocal
     owner = dev.user
-    to = {u.email for u in db.query(User).filter(User.role == "admin", User.disabled.is_(False)).all()}
+    to = {u.email: u for u in db.query(User).filter(User.role == "admin", User.disabled.is_(False)).all()}
     if owner is not None and not owner.disabled:
-        to.add(owner.email)
-    whose = f"{owner.name or owner.email}'s phone" if owner else "A phone"
-    if kind == "warning":
-        date = f"{when:%a %d %b %Y}" if when else "soon"
-        subject = f"[Shorthop] {dev.name} will stop receiving pages on {date}"
-        body = (f"{whose} \"{dev.name}\" has not been used with Shorthop for a month.\n\n"
-                f"Unless the Shorthop app is opened on it, it is signed out of the push relay on "
-                f"{date} and stops receiving pages. Opening the app once is enough.\n\n"
-                "If the phone is no longer used, unpair it in Shorthop (My account → Phones) to "
-                "free its seat now.\n")
-    else:
-        subject = f"[Shorthop] {dev.name} was signed out and no longer receives pages"
-        why = {"app_removed": "no longer has the Shorthop app (or its notifications were reset), "
-                              "so it was signed out of the push relay",
-               "signed_out_there": "was signed out on the push relay's account page"}.get(
-            kind, "went unused for two months and was signed out of the push relay")
-        body = (f"{whose} \"{dev.name}\" {why}. It receives no pages until the Shorthop app is "
-                "opened on it again.\n")
-    if cfg.PUBLIC_URL:
-        body += f"\n{cfg.PUBLIC_URL}/account?tab=phones\n"
+        to[owner.email] = owner
     for addr in sorted(to):
         try:
-            delivery.send_email(addr, subject, body)
+            delivery.send_email(addr, *_unused_phone_text(i18n.for_user(to[addr]), dev, owner, kind, when))
         except delivery.DeliveryError as e:
             logger.warning("unused-phone notice to %s failed: %s", addr, e)

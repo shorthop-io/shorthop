@@ -4,6 +4,8 @@ import { Link, useMe, usePoll } from "../app";
 import { Icon } from "../components/Icon";
 import { MatcherEditor, matcherText, usable } from "../components/MatcherEditor";
 import { Empty, ErrorNotice, Field } from "../components/ui";
+import { T } from "../i18n/T";
+import { tr } from "../i18n";
 
 const blank = (): RouteIn => ({
   name: "", matchers: [], integration_ids: null, team_id: null, escalation_policy_id: null,
@@ -65,7 +67,7 @@ export function Routing() {
   };
 
   const remove = async (r: Route) => {
-    if (!window.confirm(`Delete route "${r.name}"? Alerts it would have taken fall through to the next match.`)) return;
+    if (!window.confirm(tr("Delete route \"{name}\"? Alerts it would have taken fall through to the next match.", { name: r.name }))) return;
     try {
       await paging.deleteRoute(r.id);
       routes.refresh();
@@ -83,51 +85,51 @@ export function Routing() {
   return (
     <div className="page">
       <div className="section-head">
-        <h2>Routing</h2>
-        {manage && editing === null && <button className="btn-primary" onClick={() => startEdit(null)}><Icon name="plus" size={15} /> New route</button>}
+        <h2>{tr("Routing")}</h2>
+        {manage && editing === null && <button className="btn-primary" onClick={() => startEdit(null)}><Icon name="plus" size={15} />{" "}{tr("New route")}</button>}
       </div>
-      <p className="glance">One flat list, read top to bottom: the first enabled route that matches takes the alert. An alert that matches none is recorded but pages nobody.</p>
+      <p className="glance">{tr("One flat list, read top to bottom: the first enabled route that matches takes the alert. An alert that matches none is recorded but pages nobody.")}</p>
       <ErrorNotice>{routes.error || error}</ErrorNotice>
 
       {editing !== null && (
         <form className="card pad form-stack" onSubmit={(e) => { e.preventDefault(); save(); }}>
-          <h3 className="sub">{editing === "new" ? "New route" : `Edit ${draft.name}`}</h3>
-          <Field label="Name"><input required maxLength={200} value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="database alerts" /></Field>
+          <h3 className="sub">{editing === "new" ? tr("New route") : tr("Edit {name}", { name: draft.name })}</h3>
+          <Field label={tr("Name")}><input required maxLength={200} value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder={tr("database alerts")} /></Field>
           <fieldset>
-            <legend>Matches alerts where</legend>
+            <legend>{tr("Matches alerts where")}</legend>
             <MatcherEditor value={draft.matchers} allowEmpty onChange={(m: Matcher[]) => setDraft({ ...draft, matchers: m })}
-              emptyHint="No matchers: a catch-all. Keep it at the bottom." />
+              emptyHint={tr("No matchers: a catch-all. Keep it at the bottom.")} />
           </fieldset>
           <div className="form-grid">
-            <Field label="Escalation policy" hint="Who is told. None = incidents are opened but nobody is paged.">
+            <Field label={tr("Escalation policy")} hint={tr("Who is told. None = incidents are opened but nobody is paged.")}>
               <select value={draft.escalation_policy_id ?? ""} onChange={(e) => setDraft({ ...draft, escalation_policy_id: e.target.value || null })}>
-                <option value="">None</option>
+                <option value="">{tr("None##team")}</option>
                 {(policies.data ?? []).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
             </Field>
-            <Field label="Team">
+            <Field label={tr("Team")}>
               <select value={draft.team_id ?? ""} onChange={(e) => setDraft({ ...draft, team_id: e.target.value || null })}>
-                <option value="">None</option>
+                <option value="">{tr("None##team")}</option>
                 {(teams.data ?? []).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
               </select>
             </Field>
-            <Field label="Group by" hint="Alerts with equal values of these labels are one incident.">
+            <Field label={tr("Group by")} hint={tr("Alerts with equal values of these labels are one incident.")}>
               <input value={groupBy} onChange={(e) => setGroupBy(e.target.value)} placeholder="alertname, namespace" />
             </Field>
           </div>
-          <Field label="AI triage" hint={chosenProfile
-            ? `Each incident this route opens is sent to ${chosenProfile.channel_name ?? "the profile's channel"}: its alerts, labels, annotations and history leave Shorthop for your agent and whatever model it uses. Turn it on only for alerts you are willing to send there.`
-            : "Off: nothing is sent anywhere. Profiles are set up under AI triage."}>
+          <Field label={tr("AI triage")} hint={chosenProfile
+            ? tr("Each incident this route opens is sent to {channel_name}: its alerts, labels, annotations and history leave Shorthop for your agent and whatever model it uses. Turn it on only for alerts you are willing to send there.", { channel_name: chosenProfile.channel_name ?? tr("the profile's channel") })
+            : tr("Off: nothing is sent anywhere. Profiles are set up under AI triage.")}>
             <select value={draft.triage_profile_id ?? ""} onChange={(e) => setDraft({ ...draft, triage_profile_id: e.target.value || null })}>
-              <option value="">Off</option>
-              {(profiles.data ?? []).map((p) => <option key={p.id} value={p.id}>{p.name}{p.enabled ? "" : " (disabled)"}</option>)}
+              <option value="">{tr("Off")}</option>
+              {(profiles.data ?? []).map((p) => <option key={p.id} value={p.id}>{p.name}{p.enabled ? "" : (" " + tr("(disabled)"))}</option>)}
             </select>
           </Field>
           <fieldset>
-            <legend>Only from integrations</legend>
+            <legend>{tr("Only from integrations")}</legend>
             <div className="scope-grid">
               <label className="check"><input type="checkbox" checked={draft.integration_ids === null}
-                onChange={(e) => setDraft({ ...draft, integration_ids: e.target.checked ? null : [] })} /> Any</label>
+                onChange={(e) => setDraft({ ...draft, integration_ids: e.target.checked ? null : [] })} />{" "}{tr("Any")}</label>
               {draft.integration_ids !== null && (integrations.data ?? []).filter((i) => i.kind !== "messages").map((i) => (
                 <label key={i.id} className="check"><input type="checkbox" checked={draft.integration_ids!.includes(i.id)}
                   onChange={(e) => setDraft({ ...draft, integration_ids: e.target.checked
@@ -135,17 +137,17 @@ export function Routing() {
               ))}
             </div>
           </fieldset>
-          <label className="check"><input type="checkbox" checked={draft.notify_resolved} onChange={(e) => setDraft({ ...draft, notify_resolved: e.target.checked })} /> Tell everyone who was paged when it resolves</label>
-          <label className="check"><input type="checkbox" checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} /> Enabled</label>
+          <label className="check"><input type="checkbox" checked={draft.notify_resolved} onChange={(e) => setDraft({ ...draft, notify_resolved: e.target.checked })} />{" "}{tr("Tell everyone who was paged when it resolves")}</label>
+          <label className="check"><input type="checkbox" checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} />{" "}{tr("Enabled##rule")}</label>
           <div className="detail-actions">
-            <button className="btn-primary">Save route</button>
-            <button type="button" className="btn-ghost" onClick={() => setEditing(null)}>Cancel</button>
+            <button className="btn-primary">{tr("Save route")}</button>
+            <button type="button" className="btn-ghost" onClick={() => setEditing(null)}>{tr("Cancel")}</button>
           </div>
         </form>
       )}
 
       {routes.data && list.length === 0 && (
-        <Empty icon="route" title="No routes yet">Without a route, alerts are recorded but nobody is paged. Start with a catch-all.</Empty>
+        <Empty icon="route" title={tr("No routes yet")}>{tr("Without a route, alerts are recorded but nobody is paged. Start with a catch-all.")}</Empty>
       )}
       <ol className="route-list">
         {list.map((r, idx) => (
@@ -154,26 +156,26 @@ export function Routing() {
             <div className="route-main">
               <div className="alert-title">
                 <span className="alert-name">{r.name}</span>
-                {!r.enabled && <span className="badge neutral">disabled</span>}
-                {r.matchers.length === 0 && <span className="badge info">catch-all</span>}
+                {!r.enabled && <span className="badge neutral">{tr("disabled##rule")}</span>}
+                {r.matchers.length === 0 && <span className="badge info">{tr("catch-all")}</span>}
               </div>
               <div className="silence-matchers">
                 {r.matchers.map((m, k) => <code key={k} className="matcher">{matcherText(m)}</code>)}
               </div>
               <div className="alert-meta">
-                <span className="meta-item"><span className="muted">pages</span> {policyName(r.escalation_policy_id) ?? <em>nobody</em>}</span>
-                {r.team_id && <span className="meta-item"><span className="muted">team</span> {teamName(r.team_id)}</span>}
-                <span className="meta-item"><span className="muted">group by</span> {r.group_by.join(", ") || "—"}</span>
-                {r.integration_ids && <span className="meta-item"><span className="muted">from</span> {r.integration_ids.length} integration(s)</span>}
-                {r.triage_profile_id && <span className="meta-item"><Icon name="sparkle" size={13} /> <span className="muted">triage</span> {profileFor(r.triage_profile_id)?.name ?? "…"}</span>}
+                <span className="meta-item"><span className="muted">{tr("pages")}</span> {policyName(r.escalation_policy_id) ?? <em>{tr("nobody##paged")}</em>}</span>
+                {r.team_id && <span className="meta-item"><span className="muted">{tr("team")}</span> {teamName(r.team_id)}</span>}
+                <span className="meta-item"><span className="muted">{tr("group by")}</span> {r.group_by.join(", ") || "—"}</span>
+                {r.integration_ids && <span className="meta-item"><T k="<s>from</s> {n} integration(s)" c={{ s: (kids) => <span className="muted">{kids}</span> }} v={{ n: r.integration_ids.length }} /></span>}
+                {r.triage_profile_id && <span className="meta-item"><Icon name="sparkle" size={13} /> <span className="muted">{tr("triage")}</span> {profileFor(r.triage_profile_id)?.name ?? "…"}</span>}
               </div>
             </div>
             {manage && (
               <div className="row-actions">
-                <button className="btn-ghost btn-sm" aria-label="Move up" disabled={idx === 0} onClick={() => move(idx, -1)}><Icon name="arrowUp" size={14} /></button>
-                <button className="btn-ghost btn-sm" aria-label="Move down" disabled={idx === list.length - 1} onClick={() => move(idx, 1)}><Icon name="arrowDown" size={14} /></button>
-                <button className="btn-ghost btn-sm" onClick={() => startEdit(r)}><Icon name="edit" size={14} /> Edit</button>
-                <button className="btn-ghost btn-sm btn-danger" aria-label={`Delete ${r.name}`} onClick={() => remove(r)}><Icon name="trash" size={14} /></button>
+                <button className="btn-ghost btn-sm" aria-label={tr("Move up")} disabled={idx === 0} onClick={() => move(idx, -1)}><Icon name="arrowUp" size={14} /></button>
+                <button className="btn-ghost btn-sm" aria-label={tr("Move down")} disabled={idx === list.length - 1} onClick={() => move(idx, 1)}><Icon name="arrowDown" size={14} /></button>
+                <button className="btn-ghost btn-sm" onClick={() => startEdit(r)}><Icon name="edit" size={14} />{" "}{tr("Edit")}</button>
+                <button className="btn-ghost btn-sm btn-danger" aria-label={tr("Delete {name}", { name: r.name })} onClick={() => remove(r)}><Icon name="trash" size={14} /></button>
               </div>
             )}
           </li>
@@ -195,7 +197,7 @@ function Tester() {
     const labels: Record<string, string> = {};
     for (const line of text.split("\n").map((l) => l.trim()).filter(Boolean)) {
       const i = line.indexOf("=");
-      if (i < 1) { setError(`"${line}" is not label=value`); return; }
+      if (i < 1) { setError(tr("\"{line}\" is not label=value", { line })); return; }
       labels[line.slice(0, i).trim()] = line.slice(i + 1).trim().replace(/^"|"$/g, "");
     }
     try {
@@ -207,27 +209,27 @@ function Tester() {
 
   return (
     <section className="card pad">
-      <h3 className="sub">Test the routing</h3>
+      <h3 className="sub">{tr("Test the routing")}</h3>
       <div className="detail-grid">
         <form className="form-stack" onSubmit={(e) => { e.preventDefault(); run(); }}>
-          <label>Alert labels, one per line
+          <label>{tr("Alert labels, one per line")}
             <textarea rows={5} className="mono" value={text} onChange={(e) => setText(e.target.value)} />
           </label>
-          <div><button className="btn-primary"><Icon name="search" size={15} /> Which route?</button></div>
+          <div><button className="btn-primary"><Icon name="search" size={15} />{" "}{tr("Which route?")}</button></div>
           <ErrorNotice>{error}</ErrorNotice>
         </form>
         <div>
-          {!result && <p className="muted small">Shows which route would take an alert with these labels, and why every route above it did not.</p>}
+          {!result && <p className="muted small">{tr("Shows which route would take an alert with these labels, and why every route above it did not.")}</p>}
           {result && (
             <>
               <p className="history-glance">{result.chosen_route_id
-                ? <>Taken by <strong>{result.routes.find((r) => r.chosen)?.name}</strong></>
-                : <strong>No route matches — recorded, nobody paged.</strong>}</p>
+                ? <><T k="Taken by <b>{name}</b>" c={{ b: (kids) => <strong>{kids}</strong> }} v={{ name: result.routes.find((r) => r.chosen)?.name }} /></>
+                : <strong>{tr("No route matches — recorded, nobody paged.")}</strong>}</p>
               <ol className="verdicts">
                 {result.routes.map((v) => (
                   <li key={v.route_id} className={v.chosen ? "chosen" : v.matched ? "also" : ""}>
                     <Icon name={v.chosen ? "check" : v.matched ? "dot" : "x"} size={14} />
-                    <span><strong>{v.name}</strong> — {v.chosen ? "matches, takes it" : v.matched ? "would match, but an earlier route took it" : v.why}</span>
+                    <span><strong>{v.name}</strong> — {v.chosen ? tr("matches, takes it") : v.matched ? tr("would match, but an earlier route took it") : v.why}</span>
                   </li>
                 ))}
               </ol>
@@ -235,7 +237,7 @@ function Tester() {
           )}
         </div>
       </div>
-      <p className="notice">Routes refer to <Link to="/escalation">escalation policies</Link>, which refer to people, teams and <Link to="/channels">channels</Link>.</p>
+      <p className="notice"><T k="Routes refer to <a>escalation policies</a>, which refer to people, teams and <a1>channels</a1>." c={{ a: (kids) => <Link to="/escalation">{kids}</Link>, a1: (kids) => <Link to="/channels">{kids}</Link> }} /></p>
     </section>
   );
 }

@@ -18,6 +18,7 @@ Rules worth knowing:
 """
 import datetime as dt
 import logging
+import re
 
 from prometheus_client import Counter
 from sqlalchemy import func, select
@@ -29,6 +30,7 @@ from . import settings as st
 from .core import contact, matchers, routing
 from .core import levels as lv
 from .db import SessionLocal
+from .i18n import count, text, Text, tr
 from .models import (
     Channel, Device, EscalationPolicy, Incident, Inhibition, Notification, Occurrence, Route,
     Silence, Team, TeamMember, TimelineEvent, User, aware, now,
@@ -64,10 +66,10 @@ def _incident_event(inc: Incident, kind: str, actor: str = "", detail: str = "")
             occ.events.append(TimelineEvent(kind=kind, actor=actor, detail=detail))
 
 
-def _slack(db, inc: Incident, reply: str | None = None) -> None:
+def _slack(db, inc: Incident, reply: Text | str | None = None) -> None:
     """The incident changed: its Slack messages are redrawn by the dispatch loop, and `reply`
     goes into their threads. In the caller's transaction, so a rolled-back action leaves Slack
-    alone. Whichever door the change came through (web, phone, MCP, Slack), Slack shows it."""
+    alone. A Text is worded for each conversation; Jira gets the English. Whichever door the change came through (web, phone, MCP, Slack), Slack shows it."""
     from . import jira, slack
     slack.touch(db, inc.id, reply)
     jira.touch(db, inc.id, reply)   # the same line, as a comment on the incident's Jira issue
@@ -158,7 +160,7 @@ def _open_incident(db, route: Route, view: routing.RouteView, key: str, occ: Occ
 def get(incident_id: str) -> Incident:
     inc = SessionLocal.get(Incident, incident_id)
     if inc is None:
-        raise LookupError("incident not found")
+        raise LookupError(text("incident not found"))
     return inc
 
 
@@ -167,7 +169,7 @@ def acknowledge(incident_id: str, actor: str) -> Incident:
 
     inc = get(incident_id)
     if inc.resolved_at is not None:
-        raise AlertError("this incident is already resolved")
+        raise AlertError(text("this incident is already resolved"))
     if inc.status != "acknowledged":
         t = now()
         inc.status, inc.acked_at, inc.acked_by, inc.next_step_at = "acknowledged", t, actor, None
@@ -176,7 +178,7 @@ def acknowledge(incident_id: str, actor: str) -> Incident:
                 occ.status, occ.acked_at, occ.acked_by = "acknowledged", t, actor
                 occ.events.append(TimelineEvent(kind="acknowledged", actor=actor,
                                                 detail=f"incident #{inc.number}"))
-        _slack(SessionLocal, inc, f":white_check_mark: Acknowledged by {actor}")
+        _slack(SessionLocal, inc, text(":white_check_mark: Acknowledged by {who}", who=actor))
         SessionLocal.commit()
     return inc
 
@@ -209,23 +211,24 @@ def reassign(incident_id: str, actor: str, team_id: str, policy_id: str | None,
     db = SessionLocal
     inc = get(incident_id)
     if inc.resolved_at is not None:
-        raise AlertError("this incident is already resolved")
+        raise AlertError(text("this incident is already resolved"))
     team = db.get(Team, team_id)
     if team is None:
-        raise AlertError("that team does not exist")
+        raise AlertError(text("that team does not exist"))
     if policy_id:
         policy = db.get(EscalationPolicy, policy_id)
         if policy is None:
-            raise AlertError("that escalation policy does not exist")
+            raise AlertError(text("that escalation policy does not exist"))
     else:
         own = team_policies(db, team)
         if len(own) != 1:
             raise AlertError(
-                f"team {team.name} has {'no' if not own else len(own)} escalation "
-                "policies — choose which one pages them")
+                text("team {name} has no escalation policies — choose which one pages them", name=team.name) if not own
+                else text("team {name} has {value} escalation policies — choose which one pages them",
+                          name=team.name, value=len(own)))
         policy = own[0]
     if team.id == inc.team_id and policy.id == inc.escalation_policy_id:
-        raise AlertError("the incident is already with that team and policy")
+        raise AlertError(text("the incident is already with that team and policy"))
 
     old_team = db.get(Team, inc.team_id) if inc.team_id else None
     old_policy = db.get(EscalationPolicy, inc.escalation_policy_id) if inc.escalation_policy_id else None
@@ -258,7 +261,13 @@ def reassign(incident_id: str, actor: str, team_id: str, policy_id: str | None,
     if cancelled:
         detail += f"; {cancelled} queued page(s) to the old team cancelled"
     _incident_event(inc, "reassigned", actor, detail)
-    _slack(db, inc, f":arrow_right: Moved by {actor}: {detail}")
+    line = text(":arrow_right: Moved by {who}: {change}; {outcome}", who=actor,
+                change=f"{from_txt} → {to_txt}" + (f" — {note.strip()}" if note and note.strip() else ""),
+                outcome=text("paging the new team now") if repage else text("still acknowledged, nobody paged"))
+    if cancelled:
+        line = count("{line}; {n} queued page to the old team cancelled",
+                     "{line}; {n} queued pages to the old team cancelled", cancelled, line=line)
+    _slack(db, inc, line)
     db.commit()
     return inc
 
@@ -283,8 +292,11 @@ def resolve(incident_id: str, actor: str, category: str | None = None,
         alert_ops.resolve(occ.id, actor, category=category, note=note)
     inc = get(incident_id)
     if category or (note and note.strip()):
-        what = " — ".join(x for x in [(category or "").replace("_", " "), (note or "").strip()] if x)
-        _slack(SessionLocal, inc, f":wrench: What fixed it ({actor}): {what}")
+        what = (note or "").strip()
+        if category:
+            kind = text(category.replace("_", " "))
+            what = text("{kind} — {what}", kind=kind, what=what) if what else kind
+        _slack(SessionLocal, inc, text(":wrench: What fixed it ({who}): {what}", who=actor, what=what))
         SessionLocal.commit()
     return inc
 
@@ -300,20 +312,22 @@ def set_level(incident_id: str, actor: str, level: str) -> Incident:
 
     inc = get(incident_id)
     if inc.resolved_at is not None:
-        raise AlertError("this incident is already resolved")
+        raise AlertError(text("this incident is already resolved"))
     levels = st.incident_levels()
     chosen = lv.find(levels, level)
     if chosen is None:
-        raise AlertError(f"unknown level {level!r}; use one of: "
-                         + ", ".join(x["name"] for x in levels))
-    old = f"{inc.level or 'no level'} ({inc.severity or 'no severity'})"
+        raise AlertError(text("unknown level {level}; use one of: {names}", level=repr(level),
+                              names=", ".join(x["name"] for x in levels)))
+    old = text("{level} ({severity})", level=inc.level or text("no level"),
+               severity=inc.severity or text("no severity"))
     if inc.level == chosen["name"] and inc.severity == chosen["severity"] and inc.level_manual:
         return inc
     inc.level, inc.severity = chosen["name"], chosen["severity"]
     inc.level_manual, inc.level_set_by, inc.level_set_at = True, actor, now()
     detail = f"{old} → {chosen['name']} ({chosen['severity']})"
     _incident_event(inc, "level", actor, detail)
-    _slack(SessionLocal, inc, f":label: Level set by {actor}: {detail}")
+    _slack(SessionLocal, inc, text(":label: Level set by {who}: {old} → {new}", who=actor, old=old,
+                                   new=f"{chosen['name']} ({chosen['severity']})"))
     SessionLocal.commit()
     return inc
 
@@ -326,12 +340,11 @@ def escalate_now(incident_id: str, actor: str) -> Incident:
 
     inc = get(incident_id)
     if inc.resolved_at is not None:
-        raise AlertError("this incident is already resolved")
+        raise AlertError(text("this incident is already resolved"))
     if inc.status != "triggered":
-        raise AlertError("it is acknowledged, so nobody is being paged — add a responder "
-                         "or move it to another team instead")
+        raise AlertError(text("it is acknowledged, so nobody is being paged — add a responder or move it to another team instead"))
     if inc.next_step_at is None:
-        raise AlertError("its escalation policy has no further steps — add a responder instead")
+        raise AlertError(text("its escalation policy has no further steps — add a responder instead"))
     inc.next_step_at = now()
     _incident_event(inc, "escalation", actor, f"escalate now: step {inc.next_step + 1}")
     SessionLocal.commit()
@@ -349,54 +362,57 @@ def add_responder(incident_id: str, actor: str, user_id: str | None = None,
     db = SessionLocal
     inc = get(incident_id)
     if inc.resolved_at is not None:
-        raise AlertError("this incident is already resolved")
+        raise AlertError(text("this incident is already resolved"))
     if bool(user_id) == bool(schedule_id):
-        raise AlertError("name one person or one schedule")
+        raise AlertError(text("name one person or one schedule"))
     if user_id:
         u = db.get(User, user_id)
         if u is None or u.disabled:
-            raise AlertError("that person does not exist or is disabled")
+            raise AlertError(text("that person does not exist or is disabled"))
         target, who = {"type": "user", "id": u.id}, u.name or u.email
     else:
         from .models import Schedule
         sch = db.get(Schedule, schedule_id)
         if sch is None:
-            raise AlertError("that schedule does not exist")
-        target, who = {"type": "schedule", "id": sch.id}, f"on call for {sch.name}"
+            raise AlertError(text("that schedule does not exist"))
+        target, who = {"type": "schedule", "id": sch.id}, text("on call for {schedule}", schedule=sch.name)
     dests = _destinations(db, [target], inc.severity)
     # A delayed contact rule ("email me after 5 min if I have not reacted") is about being
     # paged by the policy; a person ASKED for is reached by every rule at once.
     immediate = [d for d in dests if not d.get("delay_minutes")] or dests
     if not immediate:
-        raise AlertError(f"{who} cannot be reached — no email, phone or Slack to page")
+        raise AlertError(text("{who} cannot be reached — no email, phone or Slack to page", who=who))
     t = now()
     for d in immediate:
         db.add(Notification(incident_id=inc.id, event="triggered", step=None, kind=d["kind"],
                             target=(d["target"] + f" (added by {actor})")[:300],
                             destination=d["destination"][:500], channel_id=d["channel_id"],
                             status="pending", next_attempt_at=t))
-    text = f"added responder {who}" + (f": {note.strip()}" if note and note.strip() else "")
-    _incident_event(inc, "responder", actor, text)
-    _slack(db, inc, f":sos: {actor} {text}")
+    why = (note or "").strip()
+    _incident_event(inc, "responder", actor, f"added responder {who}" + (f": {why}" if why else ""))
+    _slack(db, inc, _with_note(text(":sos: {who} added responder {added}", who=actor, added=who), why))
     db.commit()
     return immediate
 
 
-def add_note(incident_id: str, actor: str, text: str, kind: str = "note") -> Incident:
+def _with_note(line: Text, note: str) -> Text:
+    return text("{line}: {note}", line=line, note=note) if note else line
+
+
+def add_note(incident_id: str, actor: str, note: str, kind: str = "note") -> Incident:
     """A note on the incident: written onto every open alert's timeline (and the Slack
     threads). On a resolved incident it goes on its alerts all the same — the debrief happens
     after. kind="suggestion" marks an automation's note (an AI triage summary), shown apart
     from people's notes everywhere it appears."""
     from .alerts import check_note
 
-    text = check_note(text, kind)
+    note = check_note(note, kind)
     inc = get(incident_id)
     targets = [o for o in inc.alerts if o.resolved_at is None] or list(inc.alerts)
     for occ in targets:
-        occ.events.append(TimelineEvent(kind=kind, actor=actor, detail=text[:4000]))
-    prefix = (f":robot_face: Suggestion from {actor} (unverified)" if kind == "suggestion"
-              else f":memo: {actor}")
-    _slack(SessionLocal, inc, f"{prefix}: {text[:2900]}")
+        occ.events.append(TimelineEvent(kind=kind, actor=actor, detail=note[:4000]))
+    _slack(SessionLocal, inc, text(":robot_face: Suggestion from {who} (unverified): {text}", who=actor, text=note[:2900])
+           if kind == "suggestion" else f":memo: {actor}: {note[:2900]}")
     SessionLocal.commit()
     return inc
 
@@ -438,11 +454,10 @@ def silence(incident_id: str, actor: str, minutes: int, comment: str | None = No
     # silence on its labels is what keeps the next flap from opening a new page.
     m = snooze_matchers(inc)
     if not m:
-        raise AlertError("this incident's alerts share no labels to silence on — "
-                         "make a silence on the Silences page")
+        raise AlertError(text("this incident's alerts share no labels to silence on — make a silence on the Silences page"))
     days = cfg.MAX_SILENCE_DAYS
     if not 1 <= int(minutes) <= days * 24 * 60:
-        raise AlertError(f"silence for 1 minute to {days} days")
+        raise AlertError(text("silence for 1 minute to {days} days", days=days))
     t = now()
     why = (comment or "").strip()
     s = alert_ops.create_silence(m, t, t + dt.timedelta(minutes=int(minutes)),
@@ -450,7 +465,7 @@ def silence(incident_id: str, actor: str, minutes: int, comment: str | None = No
                                  team_id=inc.team_id)
     span = alert_ops.span_text(minutes)
     _incident_event(inc, "silenced", actor, f"for {span}" + (f": {why}" if why else ""))
-    _slack(SessionLocal, inc, f":zzz: Silenced for {span} by {actor}" + (f": {why}" if why else ""))
+    _slack(SessionLocal, inc, _with_note(text(":zzz: Silenced for {span} by {who}", span=span, who=actor), why))
     SessionLocal.commit()
     return s
 
@@ -467,7 +482,7 @@ def unsilence(incident_id: str, actor: str) -> list:
     ended = alert_ops.end_silences(inc.alerts, actor)
     n = len(ended)
     _incident_event(inc, "unsilenced", actor, f"ended {n} silence" + ("" if n == 1 else "s"))
-    _slack(SessionLocal, inc, f":bell: Silence ended by {actor}")
+    _slack(SessionLocal, inc, text(":bell: Silence ended by {who}", who=actor))
     resume_after_silence(inc.id)
     SessionLocal.commit()
     return ended
@@ -527,14 +542,14 @@ def page_team(team_id: str, actor: str, message: str, level: str | None = None,
     db = SessionLocal
     message = (message or "").strip()
     if not message:
-        raise AlertError("say what you need help with")
+        raise AlertError(text("say what you need help with"))
     team = db.get(Team, team_id)
     if team is None:
-        raise AlertError("that team does not exist")
+        raise AlertError(text("that team does not exist"))
     if policy_id:
         policy = db.get(EscalationPolicy, policy_id)
         if policy is None:
-            raise AlertError("that escalation policy does not exist")
+            raise AlertError(text("that escalation policy does not exist"))
     else:
         own = team_policies(db, team)
         if not own:
@@ -543,16 +558,15 @@ def page_team(team_id: str, actor: str, message: str, level: str | None = None,
                 Route.team_id == team.id, Route.escalation_policy_id.is_not(None))).all()}
             own = [db.get(EscalationPolicy, i) for i in sorted(ids)]
         if not own:
-            raise AlertError(f"team {team.name} has no escalation policy — give it one "
-                             "(Escalation), so Shorthop knows who to page")
+            raise AlertError(text("team {name} has no escalation policy — give it one (Escalation), so Shorthop knows who to page", name=team.name))
         if len(own) > 1:
-            raise PolicyChoice(f"team {team.name} is paged by {len(own)} escalation policies "
-                               f"({', '.join(p.name for p in own)}) — choose which one", own)
+            raise PolicyChoice(text("team {name} is paged by {value} escalation policies ({names}) — choose which one", name=team.name, value=len(own), names=', '.join((p.name for p in own))), own)
         policy = own[0]
     levels = st.incident_levels()
     chosen = lv.find(levels, level) if level else levels[0]
     if chosen is None:
-        raise AlertError(f"unknown level {level!r}; use one of: " + ", ".join(x["name"] for x in levels))
+        raise AlertError(text("unknown level {level}; use one of: {names}", level=repr(level),
+                              names=", ".join(x["name"] for x in levels)))
 
     internal = internal_integration()
     t = now()
@@ -611,7 +625,8 @@ def after_alerts_resolved(occs: list[Occurrence], actor: str = "") -> None:
             continue
         inc.status, inc.resolved_at, inc.resolved_by, inc.next_step_at = \
             "resolved", now(), actor or None, None
-        _slack(db, inc, ":large_green_circle: Resolved" + (f" by {actor}" if actor else " — every alert cleared"))
+        _slack(db, inc, text(":large_green_circle: Resolved by {who}", who=actor) if actor
+               else text(":large_green_circle: Resolved — every alert cleared"))
         if inc.notify_resolved:
             _enqueue_resolved(db, inc)
     db.commit()
@@ -625,6 +640,27 @@ def reachable_by(db, u: User, method: str) -> bool:
         return db.scalar(select(Device.id).where(
             Device.user_id == u.id, Device.revoked.is_(False), Device.push_token.is_not(None)).limit(1)) is not None
     return telephony.ready(method) and telephony.e164(u.phone) is not None
+
+
+_TARGET = re.compile(r"(user|channel) (.+?)( \(team\)| \(on call\))?(?: — (.+?))?(?: \(after (\d+) min\))?(?: \(added by (.+)\))?", re.S)
+
+
+def say_target(lang: str, target: str) -> str:
+    """Whom a page went to, as `_destinations` and `add_responder` write it, in this language."""
+    m = _TARGET.fullmatch(target or "") if lang != "en" else None
+    if m is None:
+        return target
+    what, name, why, how, delay, actor = m.groups()
+    out = tr(lang, "user {email}", email=name) if what == "user" else tr(lang, "channel {name}", name=name)
+    if why:
+        out += " (" + (tr(lang, "team##target") if "team" in why else tr(lang, "on call##target")) + ")"
+    if how:
+        out += " — " + {"text": tr(lang, "text##target"), "call": tr(lang, "call##target")}.get(how, how)
+    if delay:
+        out += " (" + tr(lang, "after {n} min", n=delay) + ")"
+    if actor:
+        out += " (" + tr(lang, "added by {actor}", actor=actor) + ")"
+    return out
 
 
 def _destinations(db, targets: list[dict], severity: str = "", reach: str | None = None) -> list[dict]:
@@ -803,7 +839,8 @@ def _run_step(db, inc: Incident, t: dt.datetime) -> None:
                     else f"step {idx + 1} has no reachable targets")
     if event == "escalated":
         who = ", ".join(sorted({d["target"].split(" (")[0].split(" — ")[0] for d in dests}))
-        _slack(db, inc, f":rotating_light: Escalated — step {idx + 1}: {who or 'nobody reachable'}")
+        _slack(db, inc, text(":rotating_light: Escalated — step {n}: {who}", n=idx + 1,
+                              who=who or text("nobody reachable")))
     STEPS_RUN.labels("notified" if dests else "no_targets").inc()
 
     # Advance: next step after its delay, or start the next pass, or stop.

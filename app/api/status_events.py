@@ -26,6 +26,7 @@ from ..models import (
     Incident, StatusComponent, StatusEvent, StatusEventIncident, StatusPage, StatusUpdate, now,
 )
 from .schemas import _In
+from ..i18n import text, thing
 
 blp = Blueprint("status_events", __name__, url_prefix="/api/v1",
                 description="Updates posted on public status pages")
@@ -34,7 +35,7 @@ db = SessionLocal
 
 def _text(v: str) -> None:
     if not v.strip():
-        raise validate.ValidationError("must not be blank")
+        raise validate.ValidationError(text("must not be blank"))
 
 
 TITLE = [validate.Length(min=1, max=200), _text]
@@ -103,7 +104,7 @@ class TextSchema(_In):
 def _get(model, obj_id, what):
     row = db.get(model, obj_id)
     if row is None:
-        abort(404, message=f"{what} not found")
+        abort(404, message=text("{what} not found", what=thing(what)))
     return row
 
 
@@ -111,9 +112,9 @@ def _components(page_id: str, ids: list[str], impact: str) -> list[StatusCompone
     rows = db.scalars(select(StatusComponent).where(
         StatusComponent.page_id == page_id, StatusComponent.id.in_(ids))).all()
     if len(rows) != len(set(ids)):
-        abort(422, message="component_ids: not all of them are on this page")
+        abort(422, message=text("component_ids: not all of them are on this page"))
     if not rows and impact != "none":
-        abort(422, message="choose which components are affected")
+        abort(422, message=text("choose which components are affected"))
     return list(rows)
 
 
@@ -158,14 +159,14 @@ def create_event(payload, page_id):
     """Tell customers. Published as written, within seconds."""
     page = _get(StatusPage, page_id, "status page")
     if not page.published:
-        abort(409, message="this page is not public, so nobody would see the update")
+        abort(409, message=text("this page is not public, so nobody would see the update"))
     event = StatusEvent(page_id=page.id, title=payload["title"].strip(), impact=payload["impact"],
                         state=payload["state"], created_by=g.identity.name, started_at=now(),
                         components=_components(page.id, payload["component_ids"], payload["impact"]))
     if payload["incident_id"]:
         inc = db.get(Incident, payload["incident_id"])
         if inc is None:
-            abort(422, message="that incident does not exist")
+            abort(422, message=text("that incident does not exist"))
         event.incidents = [inc]
     db.add(event)
     _post(event, payload["state"], payload["text"])
@@ -206,7 +207,7 @@ def post_update(payload, event_id):
     event = _get(StatusEvent, event_id, "event")
     if payload["impact"]:
         if payload["impact"] != "none" and not event.components:
-            abort(422, message="choose which components are affected")
+            abort(422, message=text("choose which components are affected"))
         event.impact = payload["impact"]
     _post(event, payload["state"], payload["text"])
     return _save(event, "status_event.post")
@@ -230,7 +231,7 @@ def delete_update(update_id):
     row = _get(StatusUpdate, update_id, "update")
     event = row.event
     if len(event.updates) == 1:
-        abort(409, message="an event needs at least one update; delete the event instead")
+        abort(409, message=text("an event needs at least one update; delete the event instead"))
     event.updates.remove(row)
     _follow(event)
     return _save(event, "status_update.delete")

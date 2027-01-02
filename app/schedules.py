@@ -63,8 +63,9 @@ def next_change(s: Schedule, at: dt.datetime) -> dt.datetime | None:
 def check_handovers() -> None:
     """Called from the scheduler: email whoever just came on call. Detected by comparing with
     `last_on_call`, so a missed tick still sends exactly one notice."""
-    from . import delivery
     from . import config as cfg
+    from . import delivery, i18n
+    from .i18n import tr
 
     db = SessionLocal
     t = now()
@@ -89,13 +90,15 @@ def check_handovers() -> None:
         if u is None or u.disabled:
             continue
         until = next_change(s, t)
+        lang = i18n.for_user(u)
         url = f"{cfg.PUBLIC_URL}/schedules/{s.id}" if cfg.PUBLIC_URL else ""
         try:
             delivery.send_email(
-                u.email, f"[ON CALL] You are now on call for {s.name}",
-                f"You are on call for {s.name}"
-                + (f" until {until.astimezone(oncall.ZoneInfo(s.timezone)):%a %d %b %H:%M} ({s.timezone})" if until else "")
-                + ".\n" + (f"\nSchedule: {url}\n" if url else ""))
+                u.email, tr(lang, "[ON CALL] You are now on call for {schedule}", schedule=s.name),
+                (tr(lang, "You are on call for {schedule} until {when} ({zone}).", schedule=s.name,
+                    when=i18n.date(lang, until.astimezone(oncall.ZoneInfo(s.timezone))), zone=s.timezone) if until
+                 else tr(lang, "You are on call for {schedule}.", schedule=s.name))
+                + "\n" + (f"\n{tr(lang, 'Schedule: {url}', url=url)}\n" if url else ""))
             record("shorthop", "schedule.handover", target=s.name, detail=u.email)
         except delivery.DeliveryError as e:
             record("shorthop", "schedule.handover", target=s.name, status="error", detail=str(e))

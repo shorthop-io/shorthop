@@ -25,6 +25,8 @@ from ..audit import record
 from ..auth import DEVICE_TOKEN_PREFIX, hash_token, new_token, require
 from ..db import SessionLocal
 from ..models import Device, PairCode, User, aware, now
+from ..i18n import text
+from .schemas import Said
 
 blp = Blueprint("devices", __name__, url_prefix="/api/v1",
                 description="Pairing phones and registering them for push")
@@ -54,7 +56,7 @@ class DeviceSchema(Schema):
     # Push relay state (only meaningful when a relay is configured): registered / refused /
     # error, and the relay's own words for a refusal ("add a payment method …").
     relay_status = fields.Str(allow_none=True)
-    relay_message = fields.Str(allow_none=True)
+    relay_message = Said(allow_none=True)
     relay_signs_out_at = fields.DateTime(allow_none=True)
     # The server's, not the phone's: what its pushes carry in `data.installation`. The app
     # reads it from PUT /devices/me/push on every launch, so a changed relay key or address
@@ -82,7 +84,7 @@ def _rate_limited(addr: str) -> bool:
 def create_pair_code():
     """A one-time code to pair a phone as yourself. Shown once; expires in 10 minutes."""
     if g.identity.via == "device":
-        abort(403, message="a phone cannot pair another phone")
+        abort(403, message=text("a phone cannot pair another phone"))
     code = "".join(_secrets.choice(_ALPHABET) for _ in range(8))
     expires = now() + dt.timedelta(minutes=PAIR_CODE_MINUTES)
     db.add(PairCode(user_id=g.identity.user_id, code_hash=hash_token(code), expires_at=expires))
@@ -108,14 +110,14 @@ def pair(payload):
     addr = _client_addr()
     # OX Agent: Brute Force prevented — pairing attempts rate-limited per client address
     if _rate_limited(addr):
-        abort(429, message="too many pairing attempts — wait a few minutes")
+        abort(429, message=text("too many pairing attempts — wait a few minutes"))
     code = payload["code"].replace("-", "").replace(" ", "").upper()
     row = db.scalar(select(PairCode).where(PairCode.code_hash == hash_token(code)))
     if row is None or row.used_at is not None or aware(row.expires_at) <= now():
-        abort(400, message="that code is wrong, used or expired — make a new one on the web")
+        abort(400, message=text("that code is wrong, used or expired — make a new one on the web"))
     user = db.get(User, row.user_id)
     if user is None or user.disabled:
-        abort(400, message="that code is wrong, used or expired — make a new one on the web")
+        abort(400, message=text("that code is wrong, used or expired — make a new one on the web"))
     row.used_at = now()
     plaintext, digest, prefix = new_token(DEVICE_TOKEN_PREFIX)
     dev = Device(user_id=user.id, name=payload["name"] or "phone", platform=payload["platform"],
@@ -143,7 +145,7 @@ def list_devices():
 def revoke_device(device_id):
     dev = db.get(Device, device_id)
     if dev is None or (dev.user_id != g.identity.user_id and not g.identity.can("admin")):
-        abort(404, message="device not found")
+        abort(404, message=text("device not found"))
     relay.sign_out_device(dev)   # frees the phone's paid seat at the relay
     dev.revoked, dev.push_token = True, None
     db.commit()
@@ -155,13 +157,13 @@ class PushSchema(_In):
     # Expo tokens look like ExponentPushToken[xxxxxxxx]; refuse anything else so a typo or a
     # raw FCM token is a clear 422, not a delivery failure at 03:00.
     push_token = fields.Str(required=True, validate=validate.Regexp(
-        r"^Expo(nent)?PushToken\[[A-Za-z0-9_\-]{10,200}\]$", error="not an Expo push token"))
+        r"^Expo(nent)?PushToken\[[A-Za-z0-9_\-]{10,200}\]$", error=text("not an Expo push token")))
     # How this phone wants THIS Shorthop's pages (the app is paired with several). Absent = as
     # before; the app sends all three on every launch, so they always reflect its settings.
     label = fields.Str(load_default=None, allow_none=True, validate=[
-        validate.Length(min=1, max=40), validate.Regexp(r"^[^\x00-\x1f\x7f]+$", error="no control characters")])
+        validate.Length(min=1, max=40), validate.Regexp(r"^[^\x00-\x1f\x7f]+$", error=text("no control characters"))])
     channel_id = fields.Str(load_default=None, allow_none=True,
-                            validate=validate.Regexp(r"^[a-z0-9][a-z0-9_-]{0,63}$", error="not a channel id"))
+                            validate=validate.Regexp(r"^[a-z0-9][a-z0-9_-]{0,63}$", error=text("not a channel id")))
     interruption = fields.Str(load_default=None, allow_none=True, validate=validate.OneOf(relay.INTERRUPTION_LEVELS))
     # This build of the app confirms the pages it gets. An older one does not say so.
     confirms = fields.Bool(load_default=False)
@@ -169,7 +171,7 @@ class PushSchema(_In):
 
 def _this_device() -> Device:
     if g.identity.via != "device":
-        abort(403, message="only a paired phone can do this")
+        abort(403, message=text("only a paired phone can do this"))
     return db.get(Device, g.identity.device_id)
 
 

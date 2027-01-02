@@ -7,12 +7,13 @@ from flask import g
 from flask_smorest import Blueprint, abort
 from marshmallow import EXCLUDE, Schema, fields, validate
 
-from .. import delivery, relay, slack
+from .. import delivery, i18n, relay, slack
 from .. import settings as st
 from ..core import levels as lv
 from ..audit import record
 from ..auth import require
 from ..db import SessionLocal
+from ..i18n import said, text
 
 blp = Blueprint("settings", __name__, url_prefix="/api/v1",
                 description="Admin settings: Prometheus hosts, email server, push relay")
@@ -42,6 +43,7 @@ class SettingsInSchema(Schema):
     class Meta:
         unknown = EXCLUDE
 
+    default_language = fields.Str(allow_none=True, validate=validate.OneOf(i18n.LANGUAGES))
     prometheus_allowed_hosts = fields.List(fields.Str(), allow_none=True,
                                            validate=validate.Length(max=50))
     webhook_private_hosts = fields.List(fields.Str(), allow_none=True,
@@ -79,7 +81,7 @@ def _clean(payload: dict) -> dict:
             if not h:
                 continue
             if not _host_ok(h):
-                abort(422, message=f"'{raw}' — give only a host name or IP, no scheme, port or path")
+                abort(422, message=text("'{raw}' — give only a host name or IP, no scheme, port or path", raw=raw))
             h = h.strip("[]")
             if h not in hosts:
                 hosts.append(h)
@@ -89,7 +91,7 @@ def _clean(payload: dict) -> dict:
         if isinstance(v, str):
             # OX Agent: Header Injection prevented — no CR/LF in anything that reaches SMTP
             if "\r" in v or "\n" in v:
-                abort(422, message=f"{key}: line breaks are not allowed")
+                abort(422, message=text("{key}: line breaks are not allowed", key=key))
             if key != "smtp_password":
                 v = v.strip()
             out[key] = v or None  # blank = back to the environment value
@@ -99,25 +101,25 @@ def _clean(payload: dict) -> dict:
             out[key] = v.strip().rstrip("/") if key == "relay_url" else v.strip()
             out[key] = out[key] or None   # blank = back to the environment value
     if out.get("relay_url") and not relay.valid_url(out["relay_url"]):
-        abort(422, message="relay_url: https://host — no path, e.g. https://relay.shorthop.io")
+        abort(422, message=text("relay_url: https://host — no path, e.g. https://relay.shorthop.io"))
     if out.get("relay_key") and not relay.KEY_RE.match(out["relay_key"]):
-        abort(422, message="relay_key: the installation key from shorthop.io (shr_…)")
+        abort(422, message=text("relay_key: the installation key from shorthop.io (shr_…)"))
     for key, prefix in (("slack_bot_token", "xoxb-"), ("slack_app_token", "xapp-")):
         v = out.get(key)
         if isinstance(v, str):
             v = v.strip()
             if v and (not v.startswith(prefix) or not re.fullmatch(r"[A-Za-z0-9-]+", v)):
-                abort(422, message=f"{key}: the token Slack shows, starting {prefix}")
+                abort(422, message=text("{key}: the token Slack shows, starting {prefix}", key=key, prefix=prefix))
             out[key] = v or None
     if out.get("incident_levels") is not None:
         try:
             out["incident_levels"] = lv.validate(out["incident_levels"])
         except lv.LevelError as e:
-            abort(422, message=f"incident_levels: {e}")
+            abort(422, message=text("incident_levels: {why}", why=said(e)))
     if out.get("smtp_host") and not _host_ok(out["smtp_host"].lower()):
-        abort(422, message="smtp_host: a host name, e.g. smtp.example.com (no scheme or port)")
+        abort(422, message=text("smtp_host: a host name, e.g. smtp.example.com (no scheme or port)"))
     if out.get("smtp_from") and not SENDER.match(out["smtp_from"]):
-        abort(422, message="smtp_from: an address, or 'Name <address>'")
+        abort(422, message=text("smtp_from: an address, or 'Name <address>'"))
     return out
 
 
@@ -154,7 +156,8 @@ def put_settings(payload):
 def relay_status():
     """The relay's view of this install (SHOR-14): seats used and free, card on file, and the
     customer account page where the installation's contact manages phones, card and invoices."""
-    return relay.installation()
+    out = relay.installation()
+    return {**out, "error": i18n.deep(i18n.of_reader(), out.get("error"))}
 
 
 @blp.route("/settings/smtp/test", methods=["POST"])
@@ -164,14 +167,15 @@ def test_smtp(payload):
     """Send a test email with the CURRENT settings — to yourself unless an address is given."""
     to = (payload.get("to") or g.identity.user.email or "").strip()
     if not EMAIL.match(to):
-        abort(422, message="to: an email address")
+        abort(422, message=text("to: an email address"))
     try:
-        delivery.send_email(to, "[TEST] Shorthop email settings",
-                            f"This is a test from Shorthop, sent by {g.identity.name}.\n"
-                            "If you can read it, Shorthop can send email.")
+        lang = i18n.for_user(g.identity.user)
+        delivery.send_email(to, i18n.tr(lang, "[TEST] Shorthop email settings"), i18n.tr(
+            lang, "This is a test from Shorthop, sent by {who}.\nIf you can read it, Shorthop can send email.",
+            who=g.identity.name))
     except delivery.DeliveryError as e:
         record(g.identity.name, "settings.smtp_test", target=to, status="error", detail=str(e))
-        return {"ok": False, "error": str(e), "to": to}
+        return {"ok": False, "error": i18n.say(i18n.of_reader(), said(e)), "to": to}
     record(g.identity.name, "settings.smtp_test", target=to)
     return {"ok": True, "error": None, "to": to}
 
@@ -199,4 +203,4 @@ def slack_channels():
     try:
         return {"channels": slack.list_channels(), "error": None}
     except slack.SlackError as e:
-        return {"channels": [], "error": str(e)}
+        return {"channels": [], "error": i18n.say(i18n.of_reader(), said(e))}

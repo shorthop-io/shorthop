@@ -10,7 +10,8 @@ from ..audit import record
 from ..auth import INTEGRATION_TOKEN_PREFIX, _bearer, integration_from_request, require
 from ..db import SessionLocal
 from ..models import Message, MessageDelivery, now
-from .schemas import Schema, _In
+from .schemas import _In, Said, Schema
+from ..i18n import text
 
 blp = Blueprint("messages", __name__, url_prefix="/api/v1",
                 description="Send non-alert messages (reports, notes) to Shorthop's channels")
@@ -40,7 +41,7 @@ class MessageInSchema(_In):
     @validates_schema
     def _no_newlines_in_subject(self, data, **kwargs):
         if data.get("subject") and ("\n" in data["subject"] or "\r" in data["subject"]):
-            raise ValidationError("one line only", "subject")
+            raise ValidationError(text("one line only"), "subject")
 
 
 class DeliverySchema(Schema):
@@ -49,7 +50,7 @@ class DeliverySchema(Schema):
     kind = fields.Str()
     status = fields.Str()
     attempts = fields.Int()
-    error = fields.Str(allow_none=True)
+    error = Said(allow_none=True)
     sent_at = fields.DateTime(allow_none=True)
 
 
@@ -177,7 +178,7 @@ def get_message(message_id):
 def _get_as_person(message_id):
     msg = db.get(Message, message_id)
     if msg is None:
-        abort(404, message="message not found")
+        abort(404, message=text("message not found"))
     return msg
 
 
@@ -188,9 +189,9 @@ def retry_delivery(message_id, delivery_id):
     """Send a failed delivery again, from attempt one (after fixing the channel, say)."""
     d = db.get(MessageDelivery, delivery_id)
     if d is None or d.message_id != message_id:
-        abort(404, message="delivery not found")
+        abort(404, message=text("delivery not found"))
     if d.status != "failed":
-        abort(409, message=f"only a failed delivery can be retried; this one is {d.status}")
+        abort(409, message=text("only a failed delivery can be retried; this one is {status}", status=text("sent##delivery") if d.status == "sent" else text("pending##delivery")))
     d.status, d.attempts, d.next_attempt_at = "pending", 0, now()
     db.commit()
     record(g.identity.name, "message.retry", target=message_id,

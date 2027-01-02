@@ -22,9 +22,10 @@ import json
 
 import requests
 
-from . import config as cfg
+from . import config as cfg, i18n
 from . import delivery
 from .models import McpServer
+from .i18n import text
 
 PROTOCOL_VERSION = "2025-06-18"
 MAX_RESULT_CHARS = 20_000
@@ -69,12 +70,12 @@ def _read(resp: requests.Response, want_id: int | None) -> dict | None:
             msg = _parse("\n".join(data))
             if isinstance(msg, dict) and msg.get("id") == want_id:
                 return msg
-        raise McpError("the server's stream ended without an answer")
+        raise McpError(text("the server's stream ended without an answer"))
     msg = _parse(resp.text)
     if isinstance(msg, list):   # a batch answer
         msg = next((m for m in msg if isinstance(m, dict) and m.get("id") == want_id), None)
     if not isinstance(msg, dict):
-        raise McpError("the server's answer is not JSON-RPC")
+        raise McpError(text("the server's answer is not JSON-RPC"))
     return msg
 
 
@@ -82,7 +83,7 @@ def _parse(text: str):
     try:
         return json.loads(text)
     except ValueError:
-        raise McpError("the server's answer is not JSON") from None
+        raise McpError(i18n.text("the server's answer is not JSON")) from None
 
 
 class Session:
@@ -95,9 +96,9 @@ class Session:
         self.http = requests.Session()
 
     def __enter__(self) -> "Session":
-        err = delivery.webhook_destination_error(self.server.url)
+        err = delivery.webhook_destination_error(self.server.url, text("the MCP server URL"))
         if err:
-            raise McpError(err.replace("webhook URL", "MCP server URL"))
+            raise McpError(err)
         self._rpc("initialize", {"protocolVersion": PROTOCOL_VERSION, "capabilities": {},
                                  "clientInfo": {"name": "shorthop-triage", "version": "1"}})
         self._rpc("notifications/initialized", None, notify=True)
@@ -124,21 +125,21 @@ class Session:
                                   headers=_headers(self.server, self.session),
                                   allow_redirects=False, stream=True)
         except requests.Timeout:
-            raise McpError(f"{self.server.name}: no answer within {self.timeout}s") from None
+            raise McpError(text("{name}: no answer within {timeout}s", name=self.server.name, timeout=self.timeout)) from None
         except requests.RequestException as e:
-            raise McpError(f"{self.server.name}: could not reach the server ({type(e).__name__})") from None
+            raise McpError(text("{name}: could not reach the server ({kind})", name=self.server.name, kind=type(e).__name__)) from None
         if resp.headers.get("Mcp-Session-Id"):
             self.session = resp.headers["Mcp-Session-Id"]
         if resp.status_code in (401, 403):
-            raise McpError(f"{self.server.name}: refused ({resp.status_code}) — check its credential")
+            raise McpError(text("{name}: refused ({code}) — check its credential", name=self.server.name, code=resp.status_code))
         if notify:
             return None
         if not 200 <= resp.status_code < 300:
-            raise McpError(f"{self.server.name}: HTTP {resp.status_code} for {method}")
+            raise McpError(text("{name}: HTTP {code} for {method}", name=self.server.name, code=resp.status_code, method=method))
         msg = _read(resp, msg_id)
         if msg.get("error"):
             err = msg["error"]
-            raise McpError(f"{self.server.name}: {err.get('message') or err.get('code')}")
+            raise McpError(text("{name}: {value}", name=self.server.name, value=err.get('message') or err.get('code')))
         return msg.get("result") or {}
 
     def list_tools(self) -> list[dict]:

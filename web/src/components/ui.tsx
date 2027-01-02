@@ -2,6 +2,8 @@ import { useState, type ReactNode } from "react";
 import type { Alert } from "../api";
 import { copyText } from "../app";
 import { Icon, type IconName } from "./Icon";
+import { T } from "../i18n/T";
+import { tr } from "../i18n";
 
 /** Severity → badge tone. Unknown severities are neutral rather than guessed at. */
 export function severityTone(sev: string): "danger" | "warn" | "info" | "neutral" {
@@ -13,18 +15,18 @@ export function severityTone(sev: string): "danger" | "warn" | "info" | "neutral
 }
 
 export function SeverityBadge({ severity }: { severity: string }) {
-  return <span className={`badge ${severityTone(severity)}`}>{severity || "no severity"}</span>;
+  return <span className={`badge ${severityTone(severity)}`}>{severity || tr("no severity")}</span>;
 }
 
 export function StatusBadge({ alert }: { alert: Pick<Alert, "status" | "silenced_by"> }) {
-  if (alert.status === "resolved") return <span className="badge ok">resolved</span>;
+  if (alert.status === "resolved") return <span className="badge ok">{tr("resolved##alert")}</span>;
   const silenced = alert.silenced_by?.length > 0;
   return (
     <>
       {alert.status === "acknowledged"
-        ? <span className="badge info">acknowledged</span>
-        : <span className="badge danger">firing</span>}
-      {silenced && <span className="badge neutral">silenced</span>}
+        ? <span className="badge info">{tr("acknowledged##alert")}</span>
+        : <span className="badge danger">{tr("firing##alert")}</span>}
+      {silenced && <span className="badge neutral">{tr("silenced##alert")}</span>}
     </>
   );
 }
@@ -41,9 +43,9 @@ export function Labels({ labels, highlight, skip = [], ruleSet }: {
     <div className="label-chips">
       {entries.map(([k, v]) => (
         <span key={k} className={`label-chip${highlight && k in highlight ? " sig" : ""}${ruleSet && k in ruleSet ? " ruled" : ""}`}
-          title={[highlight && k in highlight ? "part of the signature" : "", ruleSet && k in ruleSet ? `set by label rule "${ruleSet[k]}"` : ""].filter(Boolean).join(" · ") || undefined}>
-          {ruleSet && k in ruleSet && <span className="rule-mark" aria-label="set by a label rule">✎</span>}
-          <span className="lk">{k}</span>=<span className="lv">{v === "" ? <em className="muted">(none)</em> : v}</span>
+          title={[highlight && k in highlight ? tr("part of the signature") : "", ruleSet && k in ruleSet ? tr("set by label rule \"{name}\"", { name: ruleSet[k] }) : ""].filter(Boolean).join(" · ") || undefined}>
+          {ruleSet && k in ruleSet && <span className="rule-mark" aria-label={tr("set by a label rule")}>✎</span>}
+          <span className="lk">{k}</span>=<span className="lv">{v === "" ? <em className="muted">{tr("(none)")}</em> : v}</span>
         </span>
       ))}
     </div>
@@ -72,11 +74,11 @@ export function ShowOnce({ label, value, children }: { label: string; value: str
   return (
     <div className="show-once card">
       <p className="notice notice--warn notice--icon"><Icon name="key" size={15} />
-        <span><strong>{label}</strong> — shown only now. Copy it before leaving this page.</span></p>
+        <span><T k="<b>{label}</b> — shown only now. Copy it before leaving this page." c={{ b: (kids) => <strong>{kids}</strong> }} v={{ label }} /></span></p>
       <div className="secret-row">
         <code className="secret">{value}</code>
         <button className="btn-ghost btn-sm" onClick={async () => setCopied(await copyText(value))}>
-          <Icon name={copied ? "check" : "clipboard"} size={14} /> {copied ? "Copied" : "Copy"}
+          <Icon name={copied ? "check" : "clipboard"} size={14} /> {copied ? tr("Copied") : tr("Copy")}
         </button>
       </div>
       {children}

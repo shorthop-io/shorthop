@@ -2,8 +2,8 @@
 
 The *Status* page shows the parts of your service that customers would recognise, such as
 Checkout, Login or Search, with the state of each one, why, and for how long. Only people signed
-in to your Shorthop can see it. A page can also be made [public](#tell-customers) once that
-service opens, and then says only what a person has posted.
+in to your Shorthop can see it. A page can also be made [public](#tell-customers), and
+then says only what a person has posted.
 
 A **page** is a set of **components**, listed under optional group headings. Each component reads
 its state from one or more **sources**:
@@ -28,13 +28,14 @@ Prometheus stops sending its Watchdog, the page names it: no alerts from it prov
 
 ## Tell customers
 
-> **Coming soon.** Public pages are served by us, and that part is not open yet: **Make public** says so
-> until it is. Everything above works today.
-
 You choose a page's address when you create it, `status.shorthop.io/<address>`. **Make public** puts
 the page there, and its card on *Status* then shows the link. An address belongs to the first customer
 who makes a page public on it. It is served outside your own
 servers, so it stays up when they do not. It needs the [push relay](phones.md#the-push-relay).
+
+The page has a **language** of its own: English, French, Italian, Spanish, German or Portuguese. Choose
+it when you create the page, or later with **Edit**. Headings, states, dates and numbers follow it. What
+you write is shown as you wrote it, so write it in that language too.
 
 Nothing is published automatically. While nobody has posted anything, every component reads as
 operational, and the *Status* page marks where that differs from what Shorthop sees.

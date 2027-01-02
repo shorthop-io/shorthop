@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
 from .. import alerts as alert_ops
-from .. import delivery, incidents, telephony
+from .. import delivery, i18n, incidents, telephony
 from ..alerts import RESOLUTION_CATEGORIES
 from ..audit import record
 from ..auth import require
@@ -22,7 +22,8 @@ from ..models import (
     Schedule, Team, TeamMember, TriageJob, TriageProfile, User,
 )
 from .alerts import label_filters
-from .schemas import OccurrenceSchema, RunbookSchema, SilenceStateSchema
+from .schemas import OccurrenceSchema, RunbookSchema, Said, SilenceStateSchema
+from ..i18n import said, text, thing
 
 blp = Blueprint("paging", __name__, url_prefix="/api/v1",
                 description="Routing, escalation, channels, inhibitions, incidents and delivery")
@@ -40,7 +41,7 @@ PRESET_PLACEHOLDER = re.compile(r"<(?:[A-Z][A-Z0-9_]*|site|base64 of [^<>]{1,40}
 def _unfilled(field: str, value: str) -> None:
     m = PRESET_PLACEHOLDER.search(value or "")
     if m:
-        abort(422, message=f"{field}: replace the placeholder {m.group(0)} with your own value")
+        abort(422, message=text("{field}: replace the placeholder {value} with your own value", field=field, value=m.group(0)))
 MAX_STEPS = 10
 MAX_TARGETS = 20
 
@@ -61,7 +62,7 @@ def _commit_or_conflict(message: str) -> None:
 def _get(model, obj_id, what):
     row = db.get(model, obj_id)
     if row is None:
-        abort(404, message=f"{what} not found")
+        abort(404, message=text("{what} not found", what=thing(what)))
     return row
 
 
@@ -69,12 +70,20 @@ def _clean_matchers(raw, allow_all: bool) -> list:
     try:
         return matchers.validate(raw or [], allow_match_all=allow_all)
     except matchers.MatcherError as e:
-        abort(422, message=str(e))
+        abort(422, message=said(e))
+
+
+def _say_why(out: dict) -> dict:
+    """A tester's answer, its reasons in the reader's language. Names and labels stay as they are."""
+    lang = i18n.of_reader()
+    for row in [*out.get("rules", []), *out.get("routes", []), *out.get("routing", {}).get("routes", [])]:
+        row["why"] = i18n.say(lang, row["why"])
+    return out
 
 
 def _check_ref(model, obj_id, what):
     if obj_id is not None and db.get(model, obj_id) is None:
-        abort(422, message=f"{what} {obj_id} does not exist")
+        abort(422, message=text("{what} {obj_id} does not exist", what=thing(what), obj_id=obj_id))
 
 
 class OrderSchema(_In):
@@ -116,7 +125,7 @@ def _label_rule_fields(payload) -> dict:
             payload.get("text_pattern"), payload.get("text_field"))
         payload["set_labels"] = enrich.validate_set_labels(payload.get("set_labels"))
     except enrich.RuleError as e:
-        abort(422, message=str(e))
+        abort(422, message=said(e))
     for iid in payload.get("integration_ids") or []:
         _check_ref(Integration, iid, "integration")
     return payload
@@ -176,7 +185,7 @@ def delete_label_rule(rule_id):
 def order_label_rules(payload):
     rows = {r.id: r for r in db.scalars(select(LabelRule)).all()}
     if set(payload["ids"]) != set(rows):
-        abort(422, message="ids must list every label rule exactly once")
+        abort(422, message=text("ids must list every label rule exactly once"))
     for i, rid in enumerate(payload["ids"]):
         rows[rid].position = (i + 1) * 10
     db.commit()
@@ -202,7 +211,7 @@ def test_label_rules(payload):
              for r in db.scalars(select(LabelRule))]
     out = enrich.trace(views, payload["labels"], payload["annotations"], payload["integration_id"])
     out["routing"] = incidents.explain_routing(out["labels"], payload["integration_id"])
-    return out
+    return _say_why(out)
 
 
 # --- routes --------------------------------------------------------------------------------
@@ -238,7 +247,7 @@ def _route_fields(payload) -> dict:
     payload["matchers"] = _clean_matchers(payload.get("matchers"), allow_all=True)
     bad = [x for x in payload.get("group_by") or [] if not LABEL_NAME.match(x)]
     if bad:
-        abort(422, message=f"group_by: not label names: {', '.join(bad)}")
+        abort(422, message=text("group_by: not label names: {names}", names=', '.join(bad)))
     _check_ref(Team, payload.get("team_id"), "team")
     _check_ref(EscalationPolicy, payload.get("escalation_policy_id"), "escalation policy")
     _check_ref(TriageProfile, payload.get("triage_profile_id"), "triage profile")
@@ -301,7 +310,7 @@ def delete_route(route_id):
 def order_routes(payload):
     rows = {r.id: r for r in db.scalars(select(Route)).all()}
     if set(payload["ids"]) != set(rows):
-        abort(422, message="ids must list every route exactly once")
+        abort(422, message=text("ids must list every route exactly once"))
     for i, rid in enumerate(payload["ids"]):
         rows[rid].position = (i + 1) * 10
     db.commit()
@@ -319,7 +328,7 @@ class RouteTestSchema(_In):
 @blp.arguments(RouteTestSchema)
 def test_routes(payload):
     """Which route would take an alert with these labels, and why each one did or did not."""
-    return incidents.explain_routing(payload["labels"], payload["integration_id"])
+    return _say_why(incidents.explain_routing(payload["labels"], payload["integration_id"]))
 
 
 # --- escalation policies ---------------------------------------------------------------------
@@ -373,33 +382,33 @@ _TARGET_MODELS = {"user": (User, "user"), "team": (Team, "team"), "channel": (Ch
 
 def _clean_steps(raw) -> list:
     if not raw:
-        abort(422, message="a policy needs at least one step")
+        abort(422, message=text("a policy needs at least one step"))
     if len(raw) > MAX_STEPS:
-        abort(422, message=f"at most {MAX_STEPS} steps")
+        abort(422, message=text("at most {max} steps", max=MAX_STEPS))
     out = []
     for i, step in enumerate(raw, 1):
         try:
             delay = float(step.get("delay_minutes", 0))
         except (TypeError, ValueError):
-            abort(422, message=f"step #{i}: delay_minutes must be a number")
+            abort(422, message=text("step #{n}: delay_minutes must be a number", n=i))
         if not 0 <= delay <= 1440:
-            abort(422, message=f"step #{i}: delay_minutes must be between 0 and 1440")
+            abort(422, message=text("step #{n}: delay_minutes must be between 0 and 1440", n=i))
         if i > 1 and delay == 0:
-            abort(422, message=f"step #{i}: a later step needs a delay, or it is the same step")
+            abort(422, message=text("step #{n}: a later step needs a delay, or it is the same step", n=i))
         targets = step.get("targets") or []
         if not targets or len(targets) > MAX_TARGETS:
-            abort(422, message=f"step #{i}: needs 1–{MAX_TARGETS} targets")
+            abort(422, message=text("step #{n}: needs 1–{max} targets", n=i, max=MAX_TARGETS))
         clean = []
         for t in targets:
             typ, tid = (t or {}).get("type"), (t or {}).get("id")
             if typ not in _TARGET_MODELS:
-                abort(422, message=f"step #{i}: target type must be user, team, schedule or channel")
+                abort(422, message=text("step #{n}: target type must be user, team, schedule or channel", n=i))
             model, what = _TARGET_MODELS[typ]
             _check_ref(model, tid, what)
             clean.append({"type": typ, "id": tid})
         reach = step.get("reach") or None
         if reach is not None and reach not in contact.REACH:
-            abort(422, message=f"step #{i}: reach must be one of {', '.join(contact.REACH)}, or left out")
+            abort(422, message=text("step #{n}: reach must be one of {names}, or left out", n=i, names=', '.join(contact.REACH)))
         out.append({"delay_minutes": delay if i > 1 else 0, "targets": clean, **({"reach": reach} if reach else {})})
     return out
 
@@ -410,7 +419,7 @@ def _take_default(payload: dict, row: EscalationPolicy | None = None) -> None:
     team_id = payload.get("team_id")
     asked = payload.get("is_default")
     if asked and not team_id:
-        abort(422, message="choose the team this policy is the default for")
+        abort(422, message=text("choose the team this policy is the default for"))
     if asked is None:
         # Never carried along to another team, which may have a default of its own.
         payload["is_default"] = bool(row is not None and row.is_default and team_id
@@ -440,7 +449,7 @@ def create_policy(payload):
     _take_default(payload)
     row = EscalationPolicy(**payload)
     db.add(row)
-    _commit_or_conflict("a policy with that name already exists")
+    _commit_or_conflict(text("a policy with that name already exists"))
     record(g.identity.name, "policy.create", target=row.name)
     return row
 
@@ -456,7 +465,7 @@ def update_policy(payload, policy_id):
     _take_default(payload, row)
     for k, v in payload.items():
         setattr(row, k, v)
-    _commit_or_conflict("a policy with that name already exists")
+    _commit_or_conflict(text("a policy with that name already exists"))
     record(g.identity.name, "policy.update", target=row.name)
     return row
 
@@ -468,7 +477,7 @@ def delete_policy(policy_id):
     row = _get(EscalationPolicy, policy_id, "escalation policy")
     in_use = db.scalars(select(Route.name).where(Route.escalation_policy_id == row.id)).all()
     if in_use:
-        abort(409, message=f"used by route(s): {', '.join(in_use)} — change them first")
+        abort(409, message=text("used by route(s): {names} — change them first", names=', '.join(in_use)))
     db.delete(row)
     db.commit()
     record(g.identity.name, "policy.delete", target=row.name)
@@ -522,32 +531,32 @@ class ChannelInSchema(_In):
 def _phone_needs_admin(kind: str) -> None:
     """A phone channel makes Shorthop call or text any number, which costs money."""
     if kind == "phone" and not g.identity.can("admin"):
-        abort(403, message="only an admin can set up or try a phone number channel")
+        abort(403, message=text("only an admin can set up or try a phone number channel"))
 
 
 def _clean_config(kind: str, config: dict, old: dict | None = None) -> dict:
     if kind == "phone":
         number = telephony.e164(str(config.get("number") or ""))
         if number is None:
-            abort(422, message="config.number: a number with its country code, e.g. +46 70 123 45 67")
+            abort(422, message=text("config.number: a number with its country code, e.g. +46 70 123 45 67"))
         if why := telephony.number_problem(number):
-            abort(422, message=f"config.number: check the number, {why}")
+            abort(422, message=text("config.number: check the number, {why}", why=why))
         method = config.get("method") or "voice"
         if method not in contact.NEED_A_NUMBER:
-            abort(422, message="config.method: voice or sms")
+            abort(422, message=text("config.method: voice or sms"))
         return {"number": number, "method": method}
     if kind == "jira":
         from .. import jira
         try:
             return jira.clean_config(config, old, MASK)
         except ValueError as e:
-            abort(422, message=str(e))
+            abort(422, message=said(e))
     if kind == "slack":
         # The Slack app posts here (Settings → Slack). The id is what Slack addresses; the
         # name is for people reading the channel list and the delivery log.
         cid = str(config.get("channel_id") or "").strip()
         if not re.fullmatch(r"[CG][A-Z0-9]{4,30}", cid):
-            abort(422, message="config.channel_id: a Slack channel id (C… or G…) — pick one from the list")
+            abort(422, message=text("config.channel_id: a Slack channel id (C… or G…) — pick one from the list"))
         name = str(config.get("channel_name") or "").strip().lstrip("#")[:80]
         return {"channel_id": cid, "channel_name": name}
     if kind == "email":
@@ -555,47 +564,47 @@ def _clean_config(kind: str, config: dict, old: dict | None = None) -> dict:
         if isinstance(to, str):
             to = [x.strip() for x in to.split(",") if x.strip()]
         if not to or not isinstance(to, list) or len(to) > 20:
-            abort(422, message="config.to: 1–20 email addresses")
+            abort(422, message=text("config.to: 1–20 email addresses"))
         bad = [a for a in to if not isinstance(a, str) or not EMAIL.match(a)]
         if bad:
-            abort(422, message=f"config.to: not email addresses: {', '.join(map(str, bad))}")
+            abort(422, message=text("config.to: not email addresses: {names}", names=', '.join(map(str, bad))))
         return {"to": [a.lower() for a in to]}
 
     # Webhook. Public destinations only, unless the host is in WEBHOOK_PRIVATE_HOSTS
     # (delivery.webhook_destination_error says why — it is re-checked before every send).
     url = str(config.get("url") or "").strip()
     if len(url) > 1000 or not delivery.webhook_url_ok(url):
-        abort(422, message="config.url must be an http(s) URL")
+        abort(422, message=text("config.url must be an http(s) URL"))
     _unfilled("config.url", url)
     err = delivery.webhook_destination_error(url)
     if err:
-        abort(422, message=f"config.url: {err}")
+        abort(422, message=text("config.url: {err}", err=err))
     out: dict = {"url": url}
 
     method = str(config.get("method") or "POST").upper()
     if method not in delivery.WEBHOOK_METHODS:
-        abort(422, message=f"config.method: one of {', '.join(delivery.WEBHOOK_METHODS)}")
+        abort(422, message=text("config.method: one of {names}", names=', '.join(delivery.WEBHOOK_METHODS)))
     out["method"] = method
 
     headers = config.get("headers") or {}
     if not isinstance(headers, dict) or len(headers) > 20:
-        abort(422, message="config.headers: an object of up to 20 name: value pairs")
+        abort(422, message=text("config.headers: an object of up to 20 name: value pairs"))
     old_headers = (old or {}).get("headers") or {}
     clean_h = {}
     for k, v in headers.items():
         name = str(k).strip()
         # OX Agent: Header Injection prevented — names are tokens, values have no CR/LF
         if not HEADER_NAME.match(name):
-            abort(422, message=f"config.headers: '{name}' is not a valid header name")
+            abort(422, message=text("config.headers: '{name}' is not a valid header name", name=name))
         if name.lower() in delivery.RESERVED_HEADERS:
-            abort(422, message=f"config.headers: '{name}' is set by Shorthop")
+            abort(422, message=text("config.headers: '{name}' is set by Shorthop", name=name))
         value = str(v)
         if value == MASK:  # the masked value read back from GET = keep what is stored
             if name not in old_headers:
-                abort(422, message=f"config.headers: '{name}' has no stored value to keep")
+                abort(422, message=text("config.headers: '{name}' has no stored value to keep", name=name))
             value = old_headers[name]
         if "\r" in value or "\n" in value or len(value) > 2000:
-            abort(422, message=f"config.headers: the value of '{name}' is not allowed")
+            abort(422, message=text("config.headers: the value of '{name}' is not allowed", name=name))
         _unfilled(f"config.headers: '{name}'", value)
         clean_h[name] = value
     if clean_h:
@@ -604,20 +613,20 @@ def _clean_config(kind: str, config: dict, old: dict | None = None) -> dict:
     template = config.get("body_template")
     if template:
         if not isinstance(template, str) or len(template) > 10000:
-            abort(422, message="config.body_template: a string of up to 10000 characters")
+            abort(422, message=text("config.body_template: a string of up to 10000 characters"))
         _unfilled("config.body_template", template)
         try:  # render against a sample so a broken template fails on save, not at 3 am
             # A bare {{name}} may be any label a label rule sets (e.g. {{level}}).
             known = {k for sl in db.scalars(select(LabelRule.set_labels)).all() for k in (sl or {})}
             delivery.render_template(template, {"event": "test", "channel": "sample"}, known)
         except delivery.DeliveryError as e:
-            abort(422, message=f"config.body_template: {e}")
+            abort(422, message=text("config.body_template: {why}", why=said(e)))
         out["body_template"] = template
 
     events = config.get("events")
     if events:
         if not isinstance(events, list) or any(e not in delivery.WEBHOOK_EVENTS for e in events):
-            abort(422, message=f"config.events: a list of {', '.join(delivery.WEBHOOK_EVENTS)}")
+            abort(422, message=text("config.events: a list of {names}", names=', '.join(delivery.WEBHOOK_EVENTS)))
         out["events"] = [e for e in delivery.WEBHOOK_EVENTS if e in events]
     return out
 
@@ -643,7 +652,7 @@ def create_channel(payload):
     if row.kind == "webhook":
         row.secret = "shs_" + _secrets.token_urlsafe(32)
     db.add(row)
-    _commit_or_conflict("a channel with that name already exists")
+    _commit_or_conflict(text("a channel with that name already exists"))
     record(g.identity.name, "channel.create", target=row.name, detail=row.kind)
     return row
 
@@ -655,13 +664,13 @@ def create_channel(payload):
 def update_channel(payload, channel_id):
     row = _get(Channel, channel_id, "channel")
     if payload["kind"] != row.kind:
-        abort(422, message="a channel's kind cannot change — create a new one")
+        abort(422, message=text("a channel's kind cannot change — create a new one"))
     _phone_needs_admin(row.kind)
     payload["config"] = _clean_config(row.kind, payload["config"], row.config)
     _check_ref(Team, payload.get("team_id"), "team")
     for k, v in payload.items():
         setattr(row, k, v)
-    _commit_or_conflict("a channel with that name already exists")
+    _commit_or_conflict(text("a channel with that name already exists"))
     record(g.identity.name, "channel.update", target=row.name)
     return row
 
@@ -675,16 +684,16 @@ def delete_channel(channel_id):
             if any(t.get("type") == "channel" and t.get("id") == row.id
                    for s in p.steps or [] for t in s.get("targets", []))]
     if used:
-        abort(409, message=f"used by escalation policy(ies): {', '.join(used)}")
+        abort(409, message=text("used by escalation policy(ies): {names}", names=', '.join(used)))
     from ..triage import profiles_using_channel
     in_triage = profiles_using_channel(db, row.id)
     if in_triage:
-        abort(409, message=f"used by triage profile(s): {', '.join(in_triage)}")
+        abort(409, message=text("used by triage profile(s): {names}", names=', '.join(in_triage)))
     keys = [i.name for i in db.scalars(select(Integration).where(
         Integration.kind == "messages", Integration.archived_at.is_(None))).all()
         if row.id in (i.allowed_channels or [])]
     if keys:
-        abort(409, message=f"used by messages key(s): {', '.join(keys)}")
+        abort(409, message=text("used by messages key(s): {names}", names=', '.join(keys)))
     db.delete(row)
     db.commit()
     record(g.identity.name, "channel.delete", target=row.name)
@@ -696,7 +705,7 @@ def delete_channel(channel_id):
 def rotate_channel_secret(channel_id):
     row = _get(Channel, channel_id, "channel")
     if row.kind != "webhook":
-        abort(422, message="only webhook channels have a signing secret")
+        abort(422, message=text("only webhook channels have a signing secret"))
     row.secret = "shs_" + _secrets.token_urlsafe(32)
     db.commit()
     record(g.identity.name, "channel.rotate", target=row.name)
@@ -710,13 +719,15 @@ def test_channel(channel_id):
     anybody?" before an incident asks it."""
     row = _get(Channel, channel_id, "channel")
     _phone_needs_admin(row.kind)
+    lang = i18n.default()       # a channel has no reader of its own
     try:
         if row.kind == "phone":
             try:
                 via = telephony.send(row.config.get("method") or "voice", row.config.get("number"),
-                                     "Test from Shorthop", f"This is a test for {row.name}.")
+                                     i18n.tr(lang, "Test from Shorthop"),
+                                     i18n.tr(lang, "This is a test for {name}.", name=row.name), lang=lang)
             except telephony.PhoneError as e:
-                raise delivery.DeliveryError(str(e)) from None
+                raise delivery.DeliveryError(said(e)) from None
             record(g.identity.name, "channel.test", target=row.name)
             return {"ok": True, "error": None, "detail": f"taken by {via}"}
         if row.kind == "slack":
@@ -724,27 +735,27 @@ def test_channel(channel_id):
             try:
                 slack.send_test(row, g.identity.name)
             except slack.SlackError as e:
-                raise delivery.DeliveryError(f"Slack: {e}") from None
+                raise delivery.DeliveryError(text("Slack: {why}", why=said(e))) from None
         elif row.kind == "jira":
             from .. import jira
             try:
                 detail = jira.send_test(row)
             except jira.JiraError as e:
-                raise delivery.DeliveryError(f"Jira: {e}") from None
+                raise delivery.DeliveryError(text("Jira: {why}", why=said(e))) from None
             record(g.identity.name, "channel.test", target=row.name)
             return {"ok": True, "error": None, "detail": detail}
         elif row.kind == "email":
             for addr in (row.config or {}).get("to", []):
-                delivery.send_email(addr, "[TEST] Shorthop channel " + row.name,
-                                    f"A test from Shorthop for channel '{row.name}'.\n"
-                                    f"Sent by {g.identity.name}.")
+                delivery.send_email(addr, i18n.tr(lang, "[TEST] Shorthop channel {name}", name=row.name), i18n.tr(
+                    lang, "A test from Shorthop for channel '{name}'.\nSent by {who}.", name=row.name,
+                    who=g.identity.name))
         else:
             delivery.send_webhook(row.config or {},
                                   {"version": "1", "event": "test", "channel": row.name,
-                                   "sent_by": g.identity.name}, row.secret)
+                                   "sent_by": g.identity.name}, row.secret, lang)
     except delivery.DeliveryError as e:
         record(g.identity.name, "channel.test", target=row.name, status="error", detail=str(e))
-        return {"ok": False, "error": str(e)}
+        return {"ok": False, "error": i18n.say(i18n.of_reader(), said(e))}
     record(g.identity.name, "channel.test", target=row.name)
     return {"ok": True, "error": None}
 
@@ -774,7 +785,7 @@ def _inhibition_fields(payload):
     payload["target_matchers"] = _clean_matchers(payload["target_matchers"], allow_all=False)
     bad = [x for x in payload["equal"] if not LABEL_NAME.match(x)]
     if bad:
-        abort(422, message=f"equal: not label names: {', '.join(bad)}")
+        abort(422, message=text("equal: not label names: {names}", names=', '.join(bad)))
     return payload
 
 
@@ -828,11 +839,11 @@ class NotificationSchema(Schema):
     event = fields.Str()
     step = fields.Int(allow_none=True)
     kind = fields.Str()
-    target = fields.Str()
+    target = fields.Function(lambda n: incidents.say_target(i18n.of_reader(), n.target))
     destination = fields.Str()
     status = fields.Str()
     attempts = fields.Int()
-    error = fields.Str(allow_none=True)
+    error = Said(allow_none=True)
     created_at = fields.DateTime()
     sent_at = fields.DateTime(allow_none=True)
     # A push: what Google / Apple said after it was sent (pending / ok / error / unknown).
@@ -902,7 +913,7 @@ class JiraIssueSchema(Schema):
     issue_url = fields.Str()
     closed_at = fields.DateTime(allow_none=True)
     pending = fields.Method("_pending")
-    error = fields.Str(allow_none=True)
+    error = Said(allow_none=True)
 
     def _pending(self, obj):
         return len(obj.pending_comments or []) + (1 if obj.close_pending else 0)
@@ -912,7 +923,7 @@ class TriageJobSchema(Schema):
     id = fields.Str()
     profile_name = fields.Str()
     status = fields.Str()           # pending | done | failed | skipped | merged
-    why = fields.Str(allow_none=True)
+    why = Said(allow_none=True)
     # merged: the incident whose job carries this one's triage. Otherwise: the burst it covers.
     merged_into_incident_id = fields.Str(allow_none=True)
     merged_into_number = fields.Int(allow_none=True)
@@ -926,7 +937,7 @@ class TriageJobSchema(Schema):
     tool_calls = fields.List(fields.Dict(), allow_none=True)
     requested_by = fields.Str(allow_none=True)
     attempts = fields.Int()
-    error = fields.Str(allow_none=True)
+    error = Said(allow_none=True)
     not_before = fields.DateTime()
     created_at = fields.DateTime()
     finished_at = fields.DateTime(allow_none=True)
@@ -1008,9 +1019,9 @@ def _act(fn, *a, **kw):
     try:
         return fn(*a, **kw)
     except LookupError as e:
-        abort(404, message=str(e))
+        abort(404, message=said(e))
     except alert_ops.AlertError as e:
-        abort(409, message=str(e))
+        abort(409, message=said(e))
 
 
 @blp.route("/incidents")

@@ -3,9 +3,16 @@
  *  rules). No DOM, no React: only dates, segments and colours. */
 import type { Layer, Schedule, Segment, Shifts } from "./api";
 import { parseTs } from "./time";
+import { language, locale, tr } from "./i18n";
 
-export const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-export const ROTATIONS = [{ h: 24, label: "Daily" }, { h: 168, label: "Weekly" }, { h: 336, label: "Every 2 weeks" }];
+/** Short weekday names, Monday first, in the reader's language (2024-01-01 was a Monday).
+ *  ⚠️ A function, and getters below: the phone app changes language without a restart. */
+export const weekdays = () => Array.from({ length: 7 }, (_, i) => new Date(2024, 0, 1 + i).toLocaleDateString(language(), { weekday: "short" }));
+export const ROTATIONS = [
+  { h: 24, get label() { return tr("Daily"); } },
+  { h: 168, get label() { return tr("Weekly"); } },
+  { h: 336, get label() { return tr("Every 2 weeks"); } },
+];
 
 /** A stable colour per person, from a palette that reads on both themes (mid-lightness). */
 export const PALETTE = ["#2f7fc1", "#2a9d8f", "#b5651d", "#7b5ea7", "#c0392b", "#3d8b3d", "#a0527a", "#5a6b7c"];
@@ -21,10 +28,10 @@ export function colourFor(id: string | undefined): string {
  *  it, not the part on screen. */
 export const shiftBounds = (s: Segment) => ({ start: s.shift_start ?? s.start, end: s.shift_end ?? s.end });
 
-export const who = (u: Segment["user"]) => (u ? u.name || u.email : "nobody");
+export const who = (u: Segment["user"]) => (u ? u.name || u.email : tr("nobody"));
 /** First name, or the address's local part — a calendar cell has room for one word. */
-export const shortWho = (u: Segment["user"]) => (u ? (u.name || "").trim().split(/\s+/)[0] || u.email.split("@")[0] : "nobody");
-export const hhmm = (d: Date) => d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+export const shortWho = (u: Segment["user"]) => (u ? (u.name || "").trim().split(/\s+/)[0] || u.email.split("@")[0] : tr("nobody"));
+export const hhmm = (d: Date) => d.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
 export const sameDay = (x: Date, y: Date) =>
   x.getFullYear() === y.getFullYear() && x.getMonth() === y.getMonth() && x.getDate() === y.getDate();
 
@@ -83,7 +90,7 @@ export function timelineRows(shifts: Shifts): { rows: TimelineRow[]; ticks: { le
   });
   return {
     rows: [...shifts.layers.map((l) => ({ label: l.name, final: false, bars: bars(l.shifts) })),
-           { label: "On call", final: true, bars: bars(shifts.final) }],
+           { label: tr("On call"), final: true, bars: bars(shifts.final) }],
     ticks: dayTicks(start, end, days),
   };
 }
@@ -149,9 +156,9 @@ export function moveItem<T>(list: T[], from: number, to: number): T[] {
 
 /** "Weekly from 2026-10-19 09:00 · Mon, Tue 09:00–17:00" */
 export function layerSummary(l: Layer): string {
-  const rot = ROTATIONS.find((r) => r.h === l.rotation_hours)?.label ?? `every ${l.rotation_hours} h`;
+  const rot = ROTATIONS.find((r) => r.h === l.rotation_hours)?.label ?? tr("every {n} h", { n: l.rotation_hours });
   const hours = l.restriction
-    ? ` · ${l.restriction.days.map((d) => DAYS[d]).join(", ")} ${l.restriction.start}–${l.restriction.end}`
-    : " · all hours";
-  return `${rot} from ${l.start.replace("T", " ")}${hours}`;
+    ? `${l.restriction.days.map((d) => weekdays()[d]).join(", ")} ${l.restriction.start}–${l.restriction.end}`
+    : tr("all hours");
+  return `${tr("{rotation} from {start}", { rotation: rot, start: l.start.replace("T", " ") })} · ${hours}`;
 }

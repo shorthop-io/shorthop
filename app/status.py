@@ -28,6 +28,7 @@ from .core import matchers, routing
 from .core import status as core
 from .db import SessionLocal
 from .models import Inhibition, Integration, Occurrence, StatusComponent, StatusSource, aware, now
+from .i18n import text
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +60,7 @@ def refresh_watch() -> None:
     try:
         resp = watch.call("GET", "/checks")
         if resp.status_code != 200:
-            raise relay.RelayError(f"the push relay answered HTTP {resp.status_code}")
+            raise relay.RelayError(text("the push relay answered HTTP {code}", code=resp.status_code))
         checks = {c["id"]: c for c in resp.json()["checks"]}
     except (relay.RelayError, ValueError, KeyError, TypeError) as e:
         logger.warning("Watch checks not read for the status components: %s", e)
@@ -106,8 +107,8 @@ def _parse(v) -> dt.datetime | None:
 
 def _observe(src: StatusSource, live: list[Occurrence], t: dt.datetime) -> tuple[str, list[dict]]:
     """(state, reasons) of one source. A reason is given for anything but operational."""
-    def reason(state, text, since=None, alert_id=None):
-        return {"source_id": src.id, "state": state, "text": text, "alert_id": alert_id,
+    def reason(state, why, since=None, alert_id=None):
+        return {"source_id": src.id, "state": state, "text": why, "alert_id": alert_id,
                 "since": since.isoformat() if since else None}
 
     if src.kind == "watch":
@@ -118,7 +119,7 @@ def _observe(src: StatusSource, live: list[Occurrence], t: dt.datetime) -> tuple
         if state == core.OPERATIONAL:
             return state, []
         failing = state in (core.DOWN, core.DEGRADED)
-        name = (check or {}).get("name") or "Watch check"
+        name = (check or {}).get("name") or text("Watch check")
         return state, [reason(state, f"{name}: {why}",
                               _parse(check.get("down_since")) if failing else None)]
 
@@ -152,7 +153,7 @@ def evaluate() -> None:
             why += reasons
         state = core.worst(states)
         if not c.sources:
-            why = [{"source_id": None, "state": state, "text": "No source yet", "since": None,
+            why = [{"source_id": None, "state": state, "text": text("No source yet"), "since": None,
                     "alert_id": None}]
         began = [b for r in why if r["state"] == state and (b := _parse(r["since"]))]
         previous_since = aware(c.observed_since) if c.observed_since else None
@@ -173,7 +174,7 @@ def view(c: StatusComponent, t: dt.datetime) -> dict:
     if at is None or (t - at).total_seconds() > STALE_SECONDS:
         return {"state": core.UNKNOWN, "since": at,
                 "why": [{"source_id": None, "state": core.UNKNOWN, "since": None, "alert_id": None,
-                         "text": "Shorthop has stopped checking" if at else "Not checked yet"}]}
+                         "text": text("Shorthop has stopped checking") if at else text("Not checked yet")}]}
     return {"state": c.observed, "since": aware(c.observed_since) if c.observed_since else None,
             "why": c.observed_why or []}
 

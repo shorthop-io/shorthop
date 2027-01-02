@@ -18,7 +18,7 @@ The app fetches the full incident from **your** Shorthop.
 
 Rather keep alert text off the relay entirely? Untick **Settings → Push relay → Show what fired
 on the lock screen** (or `RELAY_SEND_CONTENT=false`): the relay then gets only the incident id
-and the phone shows a generic "An incident needs your attention".
+and the language to use, and the phone shows a generic "An incident needs your attention".
 
 1. Create an installation at **[account.shorthop.io](https://account.shorthop.io/signup)** —
    free; you get an installation key (`shr_…`), shown once.
@@ -89,6 +89,9 @@ Calls to one person are at least 2 minutes apart, and nobody gets more than 30 t
 (`PHONE_CALL_GAP_SECONDS`, `PHONE_MAX_SMS_PER_HOUR`). "Resolved" is never texted or called.
 The Delivery log shows whether a provider took the text or call, not whether it was answered. If a
 provider's answer is lost on the way, the next one may send the same page a second time.
+A text or call is in the [language](languages.md) of the person it reaches, and a call is read by a voice of
+that language. Letters the basic SMS alphabet lacks, such as *ê*, are sent without their accent when that makes the whole
+text fit it, because one of them can more than double the price.
 Your provider sees the number and the text; untick **Say what fired** to keep the incident out.
 
 ### The Generic provider
@@ -98,10 +101,11 @@ Without a body of your own, Shorthop sends this, and any 2xx answer means it was
 ```json
 {"type": "sms", "to": "+46701234567", "to_digits": "46701234567", "from": "Shorthop",
  "text": "Firing: #12 Disk full. db-01 https://shorthop.example.com/incidents/…",
- "title": "Firing: #12 Disk full", "body": "db-01", "url": "https://shorthop.example.com/incidents/…"}
+ "title": "Firing: #12 Disk full", "body": "db-01", "url": "https://shorthop.example.com/incidents/…",
+ "language": "en"}
 ```
 
-`type` is `sms` or `call`. To match a service's own format, write a body with those names as
+`type` is `sms` or `call`; `language` is `en`, `fr`, `it`, `es`, `de` or `pt`, to choose a voice by. To match a service's own format, write a body with those names as
 placeholders inside quotes: `{"recipient": "{{to}}", "message": "{{text}}"}`. The URL must be a public
 address, or one of the internal hosts allowed in Settings → Network.
 

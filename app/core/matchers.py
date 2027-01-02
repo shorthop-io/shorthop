@@ -11,6 +11,7 @@ that does not compile is refused with the compiler's message rather than stored.
 """
 import functools
 import re
+from ..i18n import said, text
 
 MAX_PATTERN_LEN = 256
 MAX_MATCHERS = 20
@@ -32,37 +33,36 @@ def validate(matchers, allow_match_all: bool = False) -> list[dict]:
     `allow_match_all` is for ROUTES, where an empty list is the catch-all at the bottom. A
     silence never gets it: a silence that mutes everything is almost never what was meant."""
     if not isinstance(matchers, list):
-        raise MatcherError("matchers must be a list")
+        raise MatcherError(text("matchers must be a list"))
     if not matchers and allow_match_all:
         return []
     if not matchers:
-        raise MatcherError("at least one matcher is required")
+        raise MatcherError(text("at least one matcher is required"))
     if len(matchers) > MAX_MATCHERS:
-        raise MatcherError(f"at most {MAX_MATCHERS} matchers")
+        raise MatcherError(text("at most {max} matchers", max=MAX_MATCHERS))
     out = []
     for i, m in enumerate(matchers, 1):
         if not isinstance(m, dict):
-            raise MatcherError(f"matcher #{i} must be an object")
+            raise MatcherError(text("matcher #{n} must be an object", n=i))
         name = str(m.get("name", "")).strip()
         value = str(m.get("value", ""))
         is_regex = bool(m.get("isRegex", False))
         is_equal = bool(m.get("isEqual", True))
         if not _LABEL_NAME.fullmatch(name):
-            raise MatcherError(f"matcher #{i}: '{name}' is not a valid label name")
+            raise MatcherError(text("matcher #{n}: '{name}' is not a valid label name", n=i, name=name))
         if is_regex:
             if len(value) > MAX_PATTERN_LEN:
-                raise MatcherError(f"matcher #{i}: regex longer than {MAX_PATTERN_LEN} chars")
+                raise MatcherError(text("matcher #{n}: regex longer than {max} chars", n=i, max=MAX_PATTERN_LEN))
             try:
                 _compiled(value)
             except re.error as e:
-                raise MatcherError(f"matcher #{i}: invalid regex: {e}") from None
+                raise MatcherError(text("matcher #{n}: invalid regex: {why}", n=i, why=said(e))) from None
         out.append({"name": name, "value": value, "isRegex": is_regex, "isEqual": is_equal})
     # A silence whose every matcher is negative or matches the empty string would mute
     # EVERYTHING, which is almost never what somebody typed it for.
     if not allow_match_all and not any(_needs_label(m) for m in out):
         raise MatcherError(
-            "at least one matcher must require a label value (e.g. alertname=\"X\"); "
-            "this set would match every alert"
+            text("at least one matcher must require a label value (e.g. alertname=\"X\"); this set would match every alert")
         )
     return out
 

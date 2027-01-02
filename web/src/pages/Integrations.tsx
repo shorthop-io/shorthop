@@ -5,13 +5,15 @@ import { Icon } from "../components/Icon";
 import { Empty, ErrorNotice, Field, ShowOnce } from "../components/ui";
 import { parseTs, relative } from "../time";
 import { WatchBox, WatchSection } from "./WatchChecks";
+import { T } from "../i18n/T";
+import { tr, word } from "../i18n";
 
 const KINDS = [
-  { value: "prometheus", label: "Prometheus (direct)", hint: "Prometheus sends here instead of, or as well as, an Alertmanager." },
-  { value: "alertmanager", label: "Alertmanager webhook", hint: "For an Alertmanager you keep — its webhook_configs payload." },
-  { value: "webhook", label: "Generic webhook", hint: "Anything that can POST JSON: Grafana, CI, scripts." },
-  { value: "messages", label: "Messages (send)", hint: "Not alerts: a key another service uses to send reports and notes to the channels you allow here. Nothing it sends pages anyone." },
-  { value: "internal", label: "Built-in", hint: "Shorthop's own alerts about its inputs." },
+  { value: "prometheus", label: tr("Prometheus (direct)"), hint: tr("Prometheus sends here instead of, or as well as, an Alertmanager.") },
+  { value: "alertmanager", label: tr("Alertmanager webhook"), hint: tr("For an Alertmanager you keep — its webhook_configs payload.") },
+  { value: "webhook", label: tr("Generic webhook"), hint: tr("Anything that can POST JSON: Grafana, CI, scripts.") },
+  { value: "messages", label: tr("Messages (send)"), hint: tr("Not alerts: a key another service uses to send reports and notes to the channels you allow here. Nothing it sends pages anyone.") },
+  { value: "internal", label: tr("Built-in"), hint: tr("Shorthop's own alerts about its inputs.") },
 ];
 
 /** A Prometheus that delivers nothing for this long is worth a look: it re-sends firing
@@ -19,18 +21,18 @@ const KINDS = [
 const STALE_MIN = 10;
 
 function health(i: Integration, now: number): { tone: string; text: string } {
-  if (i.kind === "internal") return { tone: "neutral", text: "built-in" };
-  if (!i.enabled) return { tone: "neutral", text: "disabled" };
-  if (!i.last_received_at) return { tone: "warn", text: i.kind === "messages" ? "nothing sent yet" : "nothing received yet" };
+  if (i.kind === "internal") return { tone: "neutral", text: tr("built-in") };
+  if (!i.enabled) return { tone: "neutral", text: tr("disabled##integration") };
+  if (!i.last_received_at) return { tone: "warn", text: i.kind === "messages" ? tr("nothing sent yet") : tr("nothing received yet") };
   const ageMin = (now - parseTs(i.last_received_at).getTime()) / 60000;
-  if (i.kind === "messages") return ageMin > 24 * 60 ? { tone: "neutral", text: "quiet" } : { tone: "ok", text: "sending" };
+  if (i.kind === "messages") return ageMin > 24 * 60 ? { tone: "neutral", text: tr("quiet") } : { tone: "ok", text: tr("sending") };
   if (i.kind === "prometheus") {
-    if (!i.last_watchdog_at) return { tone: "warn", text: "no Watchdog seen" };
+    if (!i.last_watchdog_at) return { tone: "warn", text: tr("no Watchdog seen") };
     const wd = (now - parseTs(i.last_watchdog_at).getTime()) / 60000;
-    if (wd > STALE_MIN) return { tone: "danger", text: `Watchdog silent for ${Math.round(wd)} min` };
-    return { tone: "ok", text: "healthy" };
+    if (wd > STALE_MIN) return { tone: "danger", text: tr("Watchdog silent for {wd} min", { wd: Math.round(wd) }) };
+    return { tone: "ok", text: tr("healthy") };
   }
-  return ageMin > 24 * 60 ? { tone: "neutral", text: "quiet" } : { tone: "ok", text: "receiving" };
+  return ageMin > 24 * 60 ? { tone: "neutral", text: tr("quiet") } : { tone: "ok", text: tr("receiving") };
 }
 
 function promSnippet(origin: string, token: string) {
@@ -58,13 +60,13 @@ const MESSAGE_KINDS: Channel["kind"][] = ["email", "slack", "webhook"];
 
 function ChannelPicker({ channels, value, onChange }: { channels: Channel[]; value: string[]; onChange: (v: string[]) => void }) {
   const usable = channels.filter((c) => MESSAGE_KINDS.includes(c.kind));
-  if (!usable.length) return <p className="muted small">No email, Slack or webhook channels yet — <Link to="/channels">create one</Link> first.</p>;
+  if (!usable.length) return <p className="muted small"><T k="No email, Slack or webhook channels yet — <a>create one</a> first." c={{ a: (kids) => <Link to="/channels">{kids}</Link> }} /></p>;
   return (
     <div className="scope-grid">
       {usable.map((c) => (
         <label key={c.id} className="check"><input type="checkbox" checked={value.includes(c.id)}
           onChange={(e) => onChange(e.target.checked ? [...value, c.id] : value.filter((x) => x !== c.id))} />
-          {" "}{c.name} <span className="muted small">{c.kind}{c.enabled ? "" : " · disabled"}</span></label>
+          {" "}{c.name} <span className="muted small">{word(c.kind)}{c.enabled ? "" : (" " + tr("· disabled"))}</span></label>
       ))}
     </div>
   );
@@ -99,7 +101,7 @@ export function Integrations() {
 
   const create = async () => {
     const extra = parseLabels(labels);
-    if (!extra) { setFormError("Extra labels must look like cluster=big, env=lab"); return; }
+    if (!extra) { setFormError(tr("Extra labels must look like cluster=big, env=lab")); return; }
     setFormError(null);
     try {
       const i = await api.createIntegration(kind === "messages"
@@ -115,7 +117,7 @@ export function Integrations() {
   };
 
   const rotate = async (i: Integration) => {
-    if (!window.confirm(`Issue a new token for ${i.name}? The current one stops working immediately — the sender must be updated.`)) return;
+    if (!window.confirm(tr("Issue a new token for {name}? The current one stops working immediately — the sender must be updated.", { name: i.name }))) return;
     try {
       setCreated(await api.rotateIntegration(i.id));
       refresh();
@@ -126,8 +128,8 @@ export function Integrations() {
 
   const remove = async (i: Integration) => {
     const msg = i.last_received_at
-      ? `Delete ${i.name}? Its token stops working now. The alerts it delivered stay in the history (the integration is archived, not erased).`
-      : `Delete ${i.name}? Its token stops working now.`;
+      ? tr("Delete {name}? Its token stops working now. The alerts it delivered stay in the history (the integration is archived, not erased).", { name: i.name })
+      : tr("Delete {name}? Its token stops working now.", { name: i.name });
     if (!window.confirm(msg)) return;
     try {
       await api.deleteIntegration(i.id);
@@ -178,7 +180,7 @@ export function Integrations() {
   const manage = can("config:write");
   // Channel names for messages keys; listing channels needs oncall:read, which viewers have.
   const channels = usePoll(() => paging.listChannels(), [], 60000);
-  const channelName = (id: string) => channels.data?.find((c) => c.id === id)?.name ?? "(deleted channel)";
+  const channelName = (id: string) => channels.data?.find((c) => c.id === id)?.name ?? tr("(deleted channel)");
   const [editChannels, setEditChannels] = useState<string | null>(null);
   const [channelsDraft, setChannelsDraft] = useState<string[]>([]);
 
@@ -196,62 +198,62 @@ export function Integrations() {
   return (
     <div className="page">
       <div className="section-head">
-        <h2>Integrations</h2>
+        <h2>{tr("Integrations")}</h2>
         {manage && !creating && (
           <button className="btn-primary" onClick={() => { setCreating(true); setCreated(null); }}>
-            <Icon name="plus" size={15} /> New integration
+            <Icon name="plus" size={15} />{" "}{tr("New integration")}
           </button>
         )}
       </div>
-      <p className="glance">Each sender has its own door and its own token. A token only works on the door of its kind.</p>
+      <p className="glance">{tr("Each sender has its own door and its own token. A token only works on the door of its kind.")}</p>
 
       {created?.token && (
-        <ShowOnce label={`Token for ${created.name}`} value={created.token}>
+        <ShowOnce label={tr("Token for {name}", { name: created.name })} value={created.token}>
           {created.kind === "prometheus" ? (
             <>
-              <p className="muted small">Add to prometheus.yml (beside any Alertmanager you keep):</p>
+              <p className="muted small">{tr("Add to prometheus.yml (beside any Alertmanager you keep):")}</p>
               <pre className="snippet">{promSnippet(window.location.origin, created.token)}</pre>
             </>
           ) : created.kind === "messages" ? (
             <>
-              <p className="muted small">Give it to the service that sends. It may name only the channels allowed here; each message shows up in the <Link to="/messages">message log</Link>.</p>
+              <p className="muted small"><T k="Give it to the service that sends. It may name only the channels allowed here; each message shows up in the <a>message log</a>." c={{ a: (kids) => <Link to="/messages">{kids}</Link> }} /></p>
               <pre className="snippet">{messagesSnippet(window.location.origin, created.token, channelName((created.allowed_channels ?? [])[0] ?? ""))}</pre>
             </>
           ) : (
-            <p className="muted small">Send as <code>Authorization: Bearer …</code> to <code>{window.location.origin}{created.ingest_path}</code></p>
+            <p className="muted small"><T k="Send as <code>Authorization: Bearer …</code> to <code>{origin}{ingest_path}</code>" c={{ code: (kids) => <code>{kids}</code> }} v={{ origin: window.location.origin, ingest_path: created.ingest_path }} /></p>
           )}
         </ShowOnce>
       )}
 
       {creating && (
         <form className="card pad form-stack narrow" onSubmit={(e) => { e.preventDefault(); create(); }}>
-          <Field label="Name"><input required value={name} maxLength={200} onChange={(e) => setName(e.target.value)} placeholder={kind === "messages" ? "billing-reports" : "prometheus-big"} /></Field>
-          <Field label="Kind" hint={KINDS.find((k) => k.value === kind)?.hint}>
+          <Field label={tr("Name")}><input required value={name} maxLength={200} onChange={(e) => setName(e.target.value)} placeholder={kind === "messages" ? "billing-reports" : "prometheus-big"} /></Field>
+          <Field label={tr("Kind")} hint={KINDS.find((k) => k.value === kind)?.hint}>
             <select value={kind} onChange={(e) => setKind(e.target.value)}>
               {KINDS.map((k) => <option key={k.value} value={k.value}>{k.label}</option>)}
             </select>
           </Field>
           {kind === "messages" ? (
             <fieldset>
-              <legend>May send to</legend>
+              <legend>{tr("May send to")}</legend>
               <ChannelPicker channels={channels.data ?? []} value={allowed} onChange={setAllowed} />
             </fieldset>
           ) : (
-            <Field label="Extra labels (optional)" hint="Added to every alert from this sender, e.g. when two Prometheus servers set no external_labels.">
+            <Field label={tr("Extra labels (optional)")} hint={tr("Added to every alert from this sender, e.g. when two Prometheus servers set no external_labels.")}>
               <input value={labels} onChange={(e) => setLabels(e.target.value)} placeholder="cluster=big, env=lab" />
             </Field>
           )}
           <ErrorNotice>{formError}</ErrorNotice>
           <div className="detail-actions">
-            <button className="btn-primary" disabled={!name.trim() || (kind === "messages" && !allowed.length)}>Create</button>
-            <button type="button" className="btn-ghost" onClick={() => setCreating(false)}>Cancel</button>
+            <button className="btn-primary" disabled={!name.trim() || (kind === "messages" && !allowed.length)}>{tr("Create")}</button>
+            <button type="button" className="btn-ghost" onClick={() => setCreating(false)}>{tr("Cancel")}</button>
           </div>
         </form>
       )}
 
       <ErrorNotice>{error}</ErrorNotice>
       <ErrorNotice>{actionError}</ErrorNotice>
-      {data && data.length === 0 && <Empty icon="plug" title="No integrations yet">Create one, then point a sender at it.</Empty>}
+      {data && data.length === 0 && <Empty icon="plug" title={tr("No integrations yet")}>{tr("Create one, then point a sender at it.")}</Empty>}
 
       <ul className="integration-list">
         {(data ?? []).map((i) => {
@@ -265,18 +267,18 @@ export function Integrations() {
                   {i.kind !== "internal" && <span className={`badge ${h.tone}`}>{h.text}</span>}
                 </div>
                 {i.kind === "internal" ? (
-                  <p className="muted small">Shorthop's own alerts about its inputs: a Prometheus whose Watchdog went silent, or one that disagrees with what is open here. No door, no usable token.</p>
+                  <p className="muted small">{tr("Shorthop's own alerts about its inputs: a Prometheus whose Watchdog went silent, or one that disagrees with what is open here. No door, no usable token.")}</p>
                 ) : (
                 <dl className="kv kv-inline">
-                  <div><dt>{i.kind === "messages" ? "Last message" : "Last delivery"}</dt><dd>{relative(i.last_received_at, now)}</dd></div>
-                  {i.kind === "prometheus" && <div><dt>Watchdog</dt><dd>{relative(i.last_watchdog_at, now)}</dd></div>}
-                  <div><dt>Door</dt><dd><code>{i.ingest_path}</code></dd></div>
-                  <div><dt>Token</dt><dd><code>{i.prefix}…</code></dd></div>
+                  <div><dt>{i.kind === "messages" ? tr("Last message") : tr("Last delivery")}</dt><dd>{relative(i.last_received_at, now)}</dd></div>
+                  {i.kind === "prometheus" && <div><dt>{tr("Watchdog")}</dt><dd>{relative(i.last_watchdog_at, now)}</dd></div>}
+                  <div><dt>{tr("Door")}</dt><dd><code>{i.ingest_path}</code></dd></div>
+                  <div><dt>{tr("Token")}</dt><dd><code>{i.prefix}…</code></dd></div>
                   {i.kind === "messages" && (
-                    <div><dt>Sends to</dt><dd>{(i.allowed_channels ?? []).map(channelName).join(", ")}</dd></div>
+                    <div><dt>{tr("Sends to")}</dt><dd>{(i.allowed_channels ?? []).map(channelName).join(", ")}</dd></div>
                   )}
                   {Object.keys(i.extra_labels).length > 0 && (
-                    <div><dt>Adds</dt><dd>{Object.entries(i.extra_labels).map(([k, v]) => `${k}=${v}`).join(", ")}</dd></div>
+                    <div><dt>{tr("Adds")}</dt><dd>{Object.entries(i.extra_labels).map(([k, v]) => `${k}=${v}`).join(", ")}</dd></div>
                   )}
                 </dl>
                 )}
@@ -284,27 +286,27 @@ export function Integrations() {
                   <div className="shadow-box">
                     {editUrl === i.id ? (
                       <form className="form-row" onSubmit={(e) => { e.preventDefault(); saveUrl(i); }}>
-                        <input aria-label="Prometheus URL" value={urlDraft} autoFocus
+                        <input aria-label={tr("Prometheus URL")} value={urlDraft} autoFocus
                           placeholder="http://monitoring-prometheus.monitoring.svc.cluster.local:9090"
                           onChange={(e) => setUrlDraft(e.target.value)} />
-                        <button className="btn-primary btn-sm">Save</button>
-                        <button type="button" className="btn-ghost btn-sm" onClick={() => setEditUrl(null)}>Cancel</button>
+                        <button className="btn-primary btn-sm">{tr("Save")}</button>
+                        <button type="button" className="btn-ghost btn-sm" onClick={() => setEditUrl(null)}>{tr("Cancel")}</button>
                       </form>
                     ) : i.prometheus_url ? (
                       <Shadow status={i.shadow_status} now={now} />
                     ) : (
-                      <p className="muted small">Not compared with a Prometheus. Give its URL and Shorthop checks every minute that what Prometheus says is firing is what is open here.</p>
+                      <p className="muted small">{tr("Not compared with a Prometheus. Give its URL and Shorthop checks every minute that what Prometheus says is firing is what is open here.")}</p>
                     )}
                     {editUrl !== i.id && (
                       <div className="row-actions">
                         {i.prometheus_url && (
                           <button className="btn-ghost btn-sm" disabled={checking === i.id} onClick={() => checkNow(i)}>
-                            <Icon name="refresh" size={14} /> {checking === i.id ? "Checking…" : "Check now"}
+                            <Icon name="refresh" size={14} /> {checking === i.id ? tr("Checking…") : tr("Check now")}
                           </button>
                         )}
                         {manage && (
                           <button className="btn-ghost btn-sm" onClick={() => { setEditUrl(i.id); setUrlDraft(i.prometheus_url ?? ""); }}>
-                            <Icon name="edit" size={14} /> {i.prometheus_url ? "Change Prometheus" : "Compare with Prometheus"}
+                            <Icon name="edit" size={14} /> {i.prometheus_url ? tr("Change Prometheus") : tr("Compare with Prometheus")}
                           </button>
                         )}
                         {i.prometheus_url && <span className="muted small"><code>{i.prometheus_url}</code></span>}
@@ -318,18 +320,18 @@ export function Integrations() {
                       <form className="form-stack" onSubmit={(e) => { e.preventDefault(); saveChannels(i); }}>
                         <ChannelPicker channels={channels.data ?? []} value={channelsDraft} onChange={setChannelsDraft} />
                         <div className="row-actions">
-                          <button className="btn-primary btn-sm" disabled={!channelsDraft.length}>Save</button>
-                          <button type="button" className="btn-ghost btn-sm" onClick={() => setEditChannels(null)}>Cancel</button>
+                          <button className="btn-primary btn-sm" disabled={!channelsDraft.length}>{tr("Save")}</button>
+                          <button type="button" className="btn-ghost btn-sm" onClick={() => setEditChannels(null)}>{tr("Cancel")}</button>
                         </div>
                       </form>
                     ) : (
                       <div className="row-actions">
                         {manage && (
                           <button className="btn-ghost btn-sm" onClick={() => { setEditChannels(i.id); setChannelsDraft(i.allowed_channels ?? []); }}>
-                            <Icon name="edit" size={14} /> Change channels
+                            <Icon name="edit" size={14} />{" "}{tr("Change channels")}
                           </button>
                         )}
-                        {manage && <Link to={`/messages?key=${encodeURIComponent(i.id)}`}>Messages from this key</Link>}
+                        {manage && <Link to={`/messages?key=${encodeURIComponent(i.id)}`}>{tr("Messages from this key")}</Link>}
                       </div>
                     )}
                   </div>
@@ -341,9 +343,9 @@ export function Integrations() {
               </div>
               {manage && i.kind !== "internal" && (
                 <div className="row-actions">
-                  <button className="btn-ghost btn-sm" onClick={() => rotate(i)}><Icon name="refresh" size={14} /> New token</button>
-                  <button className="btn-ghost btn-sm" onClick={() => toggle(i)}>{i.enabled ? "Disable" : "Enable"}</button>
-                  <button className="btn-ghost btn-sm btn-danger" aria-label={`Delete ${i.name}`} onClick={() => remove(i)}><Icon name="trash" size={14} /></button>
+                  <button className="btn-ghost btn-sm" onClick={() => rotate(i)}><Icon name="refresh" size={14} />{" "}{tr("New token")}</button>
+                  <button className="btn-ghost btn-sm" onClick={() => toggle(i)}>{i.enabled ? tr("Disable") : tr("Enable")}</button>
+                  <button className="btn-ghost btn-sm btn-danger" aria-label={tr("Delete {name}", { name: i.name })} onClick={() => remove(i)}><Icon name="trash" size={14} /></button>
                 </div>
               )}
             </li>
@@ -357,29 +359,29 @@ export function Integrations() {
 }
 
 function Shadow({ status, now }: { status: ShadowStatus | null; now: number }) {
-  if (!status) return <p className="muted small">Not checked yet — the first comparison runs within a minute.</p>;
-  const checked = <span className="muted small"> · checked {relative(status.checked_at, now)}</span>;
+  if (!status) return <p className="muted small">{tr("Not checked yet — the first comparison runs within a minute.")}</p>;
+  const checked = <span className="muted small">{" "}{tr("· checked {when}", { when: relative(status.checked_at, now) })}</span>;
   if (status.error) {
     return <p className="notice notice--warn notice--icon"><Icon name="alert" size={15} />
-      <span>Could not compare: {status.error}{checked}</span></p>;
+      <span>{tr("Could not compare: {error}", { error: status.error })}{checked}</span></p>;
   }
   const missing = status.missing.length;
   const extra = status.extra.length;
   if (!missing && !extra) {
     return (
       <p className="shadow-ok"><Icon name="check" size={15} />
-        <span>Matches Prometheus — {status.prometheus_firing} firing there, {status.shorthop_open} open here{checked}
-          {status.unconfirmed ? <span className="muted small"> · {status.unconfirmed} difference(s) being re-checked</span> : null}</span>
+        <span>{tr("Matches Prometheus — {prometheus_firing} firing there, {shorthop_open} open here", { prometheus_firing: status.prometheus_firing, shorthop_open: status.shorthop_open })}{checked}
+          {status.unconfirmed ? <span className="muted small">{" "}{tr("· {unconfirmed} difference(s) being re-checked", { unconfirmed: status.unconfirmed })}</span> : null}</span>
       </p>
     );
   }
   return (
     <div className="notice notice--warn shadow-diff">
       <p className="notice--icon"><Icon name="alert" size={15} />
-        <span><strong>{missing ? `${missing} firing in Prometheus but not here` : ""}{missing && extra ? "; " : ""}{extra ? `${extra} open here but not firing in Prometheus` : ""}</strong>{checked}</span></p>
+        <span><strong>{missing ? tr("{missing} firing in Prometheus but not here", { missing }) : ""}{missing && extra ? "; " : ""}{extra ? tr("{extra} open here but not firing in Prometheus", { extra }) : ""}</strong>{checked}</span></p>
       <ul>
-        {status.missing.map((d, k) => <li key={`m${k}`}><span className="badge danger">missing</span> {d.alertname} <code>{fmtLabels(d.labels)}</code></li>)}
-        {status.extra.map((d, k) => <li key={`e${k}`}><span className="badge neutral">extra</span> {d.alertname} <code>{fmtLabels(d.labels)}</code></li>)}
+        {status.missing.map((d, k) => <li key={`m${k}`}><span className="badge danger">{tr("missing")}</span> {d.alertname} <code>{fmtLabels(d.labels)}</code></li>)}
+        {status.extra.map((d, k) => <li key={`e${k}`}><span className="badge neutral">{tr("extra")}</span> {d.alertname} <code>{fmtLabels(d.labels)}</code></li>)}
       </ul>
     </div>
   );

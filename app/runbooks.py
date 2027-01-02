@@ -17,6 +17,7 @@ import datetime as dt
 from sqlalchemy import and_, func, select
 
 from .alerts import AlertError
+from . import i18n
 from .db import SessionLocal
 from .models import (
     Incident, Occurrence, Route, Runbook, RunbookVersion, SuggestionMark, TeamMember, TimelineEvent,
@@ -86,23 +87,23 @@ def save(signature: str, title: str, body: str, identity,
     PermissionError for someone not on the alert's team."""
     title, body = (title or "").strip(), (body or "").strip()
     if len(title) > MAX_TITLE:
-        raise AlertError(f"the title is longer than {MAX_TITLE} characters")
+        raise AlertError(i18n.text("the title is longer than {max} characters", max=MAX_TITLE))
     if len(body) > MAX_BODY:
-        raise AlertError(f"the runbook is longer than {MAX_BODY} characters")
+        raise AlertError(i18n.text("the runbook is longer than {max} characters", max=MAX_BODY))
     if not body:
-        raise AlertError("a runbook needs some text — what to check, what fixes it")
+        raise AlertError(i18n.text("a runbook needs some text — what to check, what fixes it"))
     db = SessionLocal
     rb = get(signature)
     occ = _latest_occurrence(signature)
     if rb is None and occ is None:
-        raise LookupError("no alert with that signature")
+        raise LookupError(i18n.text("no alert with that signature"))
     team_id = rb.team_id if rb is not None else _alert_team(occ)
     if not can_edit(identity, team_id):
-        raise PermissionError("only the alert's team can edit its runbook")
+        raise PermissionError(i18n.text("only the alert's team can edit its runbook"))
     if source_event_id is not None:
         ev = db.get(TimelineEvent, source_event_id)
         if ev is None or ev.kind != "suggestion" or ev.occurrence.signature != signature:
-            raise AlertError("that is not a suggestion on this alert")
+            raise AlertError(i18n.text("that is not a suggestion on this alert"))
     t = now()
     if rb is None:
         rb = Runbook(signature=signature, alertname=occ.alertname, team_id=team_id, version=0,
@@ -140,9 +141,9 @@ def mark(event_id: int, user_email: str, verdict: str | None) -> dict:
     db = SessionLocal
     ev = db.get(TimelineEvent, event_id)
     if ev is None or ev.kind != "suggestion":
-        raise LookupError("suggestion not found")
+        raise LookupError(i18n.text("suggestion not found"))
     if verdict is not None and verdict not in VERDICTS:
-        raise AlertError("verdict must be right or wrong")
+        raise AlertError(i18n.text("verdict must be right or wrong"))
     row = db.scalar(select(SuggestionMark).where(SuggestionMark.event_id == event_id,
                                                  SuggestionMark.user_email == user_email))
     if verdict is None:

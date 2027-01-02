@@ -6,6 +6,7 @@ from flask import Flask, jsonify
 from flask_smorest import Api
 
 from . import config as cfg
+from . import i18n
 from .db import SessionLocal, init_db
 from .logging_config import init_request_logging, setup_logging
 
@@ -25,6 +26,18 @@ def _bootstrap_admin() -> None:
         db.commit()
         logger.info("Created bootstrap admin %s", cfg.BOOTSTRAP_ADMIN_EMAIL)
     SessionLocal.remove()
+
+
+class _Api(Api):
+    def handle_http_exception(self, error):
+        """`message` and `errors` in the reader's language; English unless the web or app asks."""
+        payload, code, headers = super().handle_http_exception(error)
+        lang = i18n.of_reader()
+        if lang != "en":
+            for part in ("message", "errors"):
+                if part in payload:
+                    payload[part] = i18n.deep(lang, payload[part])
+        return payload, code, headers
 
 
 def create_app(start_background: bool = True) -> Flask:
@@ -64,7 +77,7 @@ def create_app(start_background: bool = True) -> Flask:
     init_db()
     _bootstrap_admin()
 
-    api = Api(app)
+    api = _Api(app)
     from .api.admin import blp as admin_blp
     from .api.alerts import blp as alerts_blp
     from .api.paging import blp as paging_blp

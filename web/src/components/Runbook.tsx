@@ -3,6 +3,8 @@ import { runbookApi, type Runbook, type RunbookVersion, type SuggestionMarks } f
 import { relative } from "../time";
 import { Icon } from "./Icon";
 import { ErrorNotice } from "./ui";
+import { T } from "../i18n/T";
+import { tr } from "../i18n";
 
 /* Runbooks (triage.md P3): how to fix an alert, one per alert signature, written by the people
    who fix it. Shown as typed (plain text, line breaks kept): rendering markdown would mean an
@@ -69,10 +71,10 @@ export function RunbookCard({ signature, alertname, runbook, canEdit, prefill, o
   return (
     <section className="card pad runbook" id="runbook">
       <div className="runbook-head">
-        <h3 className="sub"><Icon name="note" size={15} /> Runbook{runbook && runbook.title !== alertname ? ` — ${runbook.title}` : ""}</h3>
+        <h3 className="sub"><Icon name="note" size={15} />{" "}{tr("Runbook")}{runbook && runbook.title !== alertname ? ` — ${runbook.title}` : ""}</h3>
         {canEdit && !editing && (
           <button className="btn-ghost btn-sm" onClick={() => open(runbook?.body ?? "", null)}>
-            <Icon name={runbook ? "edit" : "plus"} size={14} /> {runbook ? "Edit" : "Write one"}
+            <Icon name={runbook ? "edit" : "plus"} size={14} /> {runbook ? tr("Edit") : tr("Write one")}
           </button>
         )}
       </div>
@@ -81,8 +83,8 @@ export function RunbookCard({ signature, alertname, runbook, canEdit, prefill, o
           <div className="runbook-body">{runbook.body}</div>
           <p className="muted small runbook-meta">
             v{runbook.version} · {runbook.updated_by} {relative(runbook.updated_at, now)}
-            {runbook.source_event_id !== null && " · began as an AI suggestion"}
-            {runbook.version > 1 && versions === null && <> · <button className="link-btn" onClick={showVersions}>earlier versions</button></>}
+            {runbook.source_event_id !== null && (" " + tr("· began as an AI suggestion"))}
+            {runbook.version > 1 && versions === null && <> · <button className="link-btn" onClick={showVersions}>{tr("earlier versions")}</button></>}
           </p>
           {versions && (
             <ol className="runbook-versions">
@@ -99,30 +101,29 @@ export function RunbookCard({ signature, alertname, runbook, canEdit, prefill, o
         </>
       ) : (
         <p className="muted small">
-          No runbook for this alert yet. {canEdit ? "Write what to check and what fixes it: everyone paged for it later reads it first, and so does the AI triage agent."
-            : "Only its team can write one."}
+          {tr("No runbook for this alert yet.")} {canEdit ? tr("Write what to check and what fixes it: everyone paged for it later reads it first, and so does the AI triage agent.")
+            : tr("Only its team can write one.") }
         </p>
       ))}
       {editing && (
         <form className="form-stack" onSubmit={(e) => { e.preventDefault(); save(); }}>
-          {source !== null && <p className="notice">From an AI suggestion. Read it before saving — once saved it is the team's runbook, not a guess.</p>}
-          {prefill && prefill.sourceEventId === null && !runbook && <p className="notice">A draft from what fixed this alert before. Edit it into what to check and what fixes it, then save.</p>}
-          <label>Title<input maxLength={200} value={title} onChange={(e) => setTitle(e.target.value)} /></label>
-          <label>What to check, what fixes it
+          {source !== null && <p className="notice">{tr("From an AI suggestion. Read it before saving — once saved it is the team's runbook, not a guess.")}</p>}
+          {prefill && prefill.sourceEventId === null && !runbook && <p className="notice">{tr("A draft from what fixed this alert before. Edit it into what to check and what fixes it, then save.")}</p>}
+          <label>{tr("Title")}<input maxLength={200} value={title} onChange={(e) => setTitle(e.target.value)} /></label>
+          <label>{tr("What to check, what fixes it")}
             <textarea className="mono" rows={10} maxLength={20000} value={body} onChange={(e) => setBody(e.target.value)}
-              placeholder={"1. Check …\n2. If …, then …\nLinks: dashboards, docs"} />
+              placeholder={tr("1. Check …\n2. If …, then …\nLinks: dashboards, docs")} />
           </label>
           <ErrorNotice>{error}</ErrorNotice>
           <div className="detail-actions">
-            <button className="btn-primary" disabled={busy || !body.trim()}>Save runbook</button>
-            <button type="button" className="btn-ghost" onClick={() => setEditing(false)}>Cancel</button>
+            <button className="btn-primary" disabled={busy || !body.trim()}>{tr("Save runbook")}</button>
+            <button type="button" className="btn-ghost" onClick={() => setEditing(false)}>{tr("Cancel")}</button>
           </div>
         </form>
       )}
       {!editing && ruleLink && (
         <p className="muted small runbook-meta">
-          The alert rule links its own runbook too: <a href={ruleLink} target="_blank" rel="noreferrer">open it</a>.
-          This one is Shorthop's, written here by your team.
+          <T k="The alert rule links its own runbook too: <a>open it</a>. This one is Shorthop's, written here by your team." c={{ a: (kids) => <a href={ruleLink} target="_blank" rel="noreferrer">{kids}</a> }} />
         </p>
       )}
       {!editing && <ErrorNotice>{error}</ErrorNotice>}
@@ -148,14 +149,14 @@ export function SuggestionCheck({ eventId, actor, detail, marks, canMark, onMark
   };
   return (
     <div className="suggestion-check">
-      <div className="muted small"><Icon name="sparkle" size={13} /> The AI suggestion ({actor}) — was it right?</div>
+      <div className="muted small"><Icon name="sparkle" size={13} />{" "}{tr("The AI suggestion ({actor}) — was it right?", { actor })}</div>
       <div className="tl-suggestion-text suggestion-check-text">{detail}</div>
       {canMark && (
         <div className="suggestion-actions">
           {(["right", "wrong"] as const).map((v) => (
             <button key={v} type="button" className={`btn-ghost btn-sm${marks.mine === v ? " active" : ""}`}
               aria-pressed={marks.mine === v} onClick={() => mark(v)}>
-              <Icon name={v === "right" ? "check" : "x"} size={13} /> {v === "right" ? "Right" : "Wrong"}{marks[v] ? ` · ${marks[v]}` : ""}
+              <Icon name={v === "right" ? "check" : "x"} size={13} /> {v === "right" ? tr("Right") : tr("Wrong")}{marks[v] ? ` · ${marks[v]}` : ""}
             </button>
           ))}
         </div>
@@ -172,5 +173,5 @@ export function draftFromFixes(fixes: { resolution_category: string | null; reso
     const what = [f.resolution_category?.replace("_", " "), f.resolution_note].filter(Boolean).join(": ");
     return `- ${what}${f.resolved_by ? ` (${f.resolved_by}${when ? `, ${when}` : ""})` : ""}`;
   });
-  return `What fixed it before:\n${lines.join("\n")}\n\nWhat to check first:\n1. `;
+  return (tr("What fixed it before:\n{list}\n\nWhat to check first:\n1.", { list: lines.join("\n") }) + " ");
 }

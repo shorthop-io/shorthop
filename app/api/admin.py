@@ -25,6 +25,7 @@ from .schemas import (
     TeamSchema, TeamUpdateSchema, TokenCreateSchema, TokenCreatedSchema, TokenSchema,
     UserCreateSchema, UserSchema, UserUpdateSchema,
 )
+from ..i18n import said, text, thing
 
 blp = Blueprint("admin", __name__, url_prefix="/api/v1",
                 description="Users, teams, tokens, integrations and the audit log")
@@ -43,7 +44,7 @@ def _commit_or_conflict(message: str) -> None:
 def _get(model, obj_id, what):
     row = db.get(model, obj_id)
     if row is None:
-        abort(404, message=f"{what} not found")
+        abort(404, message=text("{what} not found", what=thing(what)))
     return row
 
 
@@ -74,7 +75,7 @@ _PHONE = re.compile(r"^\+?[0-9 ()\-]{5,30}$")
 @blp.arguments(ProfileUpdateSchema)
 @blp.response(200, MeSchema)
 def update_me(payload):
-    """Your own name, time zone and phone. Role and email are an admin's to change."""
+    """Your own name, time zone, language and phone. Role and email are an admin's to change."""
     user = g.identity.user
     if "name" in payload:
         user.name = payload["name"].strip()
@@ -84,18 +85,19 @@ def update_me(payload):
             try:
                 ZoneInfo(tz)
             except (ZoneInfoNotFoundError, ValueError):
-                abort(422, message=f"timezone: '{tz}' is not a time zone (e.g. Europe/Stockholm)")
+                abort(422, message=text("timezone: '{tz}' is not a time zone (e.g. Europe/Stockholm)", tz=tz))
         user.timezone = tz
+    if "language" in payload:
+        user.language = payload["language"] or None
     if "phone" in payload:
         phone = (payload["phone"] or "").strip() or None
         if phone and not _PHONE.match(phone):
-            abort(422, message="phone: digits, spaces and an optional leading + (e.g. +46 70 123 45 67)")
+            abort(422, message=text("phone: digits, spaces and an optional leading + (e.g. +46 70 123 45 67)"))
         number = telephony.e164(phone)
         if number and (why := telephony.number_problem(number)):
-            abort(422, message=f"phone: check the number, {why}")
+            abort(422, message=text("phone: check the number, {why}", why=why))
         if contact.needs_number(user.contact_rules) and number is None:
-            abort(422, message="phone: your rules text or call you, which needs the number with its "
-                               "country code (e.g. +46 70 123 45 67). Remove those rules first to clear it.")
+            abort(422, message=text("phone: your rules text or call you, which needs the number with its country code (e.g. +46 70 123 45 67). Remove those rules first to clear it."))
         user.phone = phone
     db.commit()
     record(g.identity.name, "me.update", detail=", ".join(sorted(payload)))
@@ -117,10 +119,9 @@ def set_contact_rules(payload):
         try:
             rules = contact.validate(rules)
         except contact.RuleError as e:
-            abort(422, message=str(e))
+            abort(422, message=said(e))
         if contact.needs_number(rules) and telephony.e164(user.phone) is None:
-            abort(422, message="a text or call needs your phone number with its country code "
-                               "(My account → Profile, e.g. +46 70 123 45 67)")
+            abort(422, message=text("a text or call needs your phone number with its country code (My account → Profile, e.g. +46 70 123 45 67)"))
         user.contact_rules = rules
     db.commit()
     record(g.identity.name, "me.contact_rules",
@@ -146,7 +147,7 @@ def create_user(payload):
     user = User(email=payload["email"].strip().lower(), name=payload["name"],
                 role=payload["role"])
     db.add(user)
-    _commit_or_conflict("a user with that email already exists")
+    _commit_or_conflict(text("a user with that email already exists"))
     record(g.identity.name, "user.create", target=user.email, detail=user.role)
     return user
 
@@ -160,7 +161,7 @@ def update_user(payload, user_id):
     if user.id == g.identity.user_id and (payload.get("disabled") or
                                           payload.get("role", "admin") != "admin"):
         # The last thing an admin should be able to do by accident is lock themselves out.
-        abort(409, message="you cannot disable or demote yourself")
+        abort(409, message=text("you cannot disable or demote yourself"))
     for key in ("name", "role", "disabled"):
         if key in payload:
             setattr(user, key, payload[key])
@@ -215,7 +216,7 @@ def list_teams():
 def create_team(payload):
     team = Team(**payload)
     db.add(team)
-    _commit_or_conflict("a team with that slug already exists")
+    _commit_or_conflict(text("a team with that slug already exists"))
     record(g.identity.name, "team.create", target=team.slug)
     return team
 
@@ -235,7 +236,7 @@ def update_team(payload, team_id):
     team = _get(Team, team_id, "team")
     # OX Agent: Broken Access Control prevented — only config:write or the team's owners
     if not _may_manage_team(team):
-        abort(403, message="only an owner of this team (or config:write) may change it")
+        abort(403, message=text("only an owner of this team (or config:write) may change it"))
     for key, value in payload.items():
         setattr(team, key, value)
     db.commit()
@@ -260,7 +261,7 @@ def delete_team(team_id):
 def add_member(payload, team_id):
     team = _get(Team, team_id, "team")
     if not _may_manage_team(team):
-        abort(403, message="only an owner of this team (or config:write) may change it")
+        abort(403, message=text("only an owner of this team (or config:write) may change it"))
     user = _get(User, payload["user_id"], "user")
     existing = next((m for m in team.members if m.user_id == user.id), None)
     if existing:
@@ -279,10 +280,10 @@ def add_member(payload, team_id):
 def remove_member(team_id, user_id):
     team = _get(Team, team_id, "team")
     if not _may_manage_team(team):
-        abort(403, message="only an owner of this team (or config:write) may change it")
+        abort(403, message=text("only an owner of this team (or config:write) may change it"))
     member = next((m for m in team.members if m.user_id == user_id), None)
     if member is None:
-        abort(404, message="not a member of this team")
+        abort(404, message=text("not a member of this team"))
     team.members.remove(member)
     db.commit()
     record(g.identity.name, "team.member.remove", target=team.slug, detail=user_id)
@@ -317,7 +318,7 @@ def create_token(payload):
         beyond = [s for s in scopes if s not in mine]
         # OX Agent: Privilege Escalation prevented — a token cannot carry scopes its owner lacks
         if beyond:
-            abort(403, message=f"your role does not include: {', '.join(beyond)}")
+            abort(403, message=text("your role does not include: {names}", names=', '.join(beyond)))
     plaintext, digest, prefix = new_token(TOKEN_PREFIX)
     expires = (now() + dt.timedelta(days=payload["expires_in_days"])
                if payload.get("expires_in_days") else None)
@@ -336,7 +337,7 @@ def create_token(payload):
 def revoke_token(token_id):
     row = _get(ApiToken, token_id, "token")
     if row.user_id != g.identity.user_id and not g.identity.can("admin"):
-        abort(404, message="token not found")  # not 403: ids of others' tokens are not probeable
+        abort(404, message=text("token not found"))  # not 403: ids of others' tokens are not probeable
     row.revoked = True
     db.commit()
     record(g.identity.name, "token.revoke", target=row.prefix)
@@ -367,7 +368,7 @@ def create_integration(payload):
     plaintext, digest, prefix = new_token(INTEGRATION_TOKEN_PREFIX)
     row = Integration(token_hash=digest, prefix=prefix, **payload)
     db.add(row)
-    _commit_or_conflict("an integration with that name already exists")
+    _commit_or_conflict(text("an integration with that name already exists"))
     record(g.identity.name, "integration.create", target=row.name, detail=row.kind)
     row.token = plaintext
     return row
@@ -380,9 +381,9 @@ def create_integration(payload):
 def update_integration(payload, integration_id):
     row = _get(Integration, integration_id, "integration")
     if row.archived_at is not None:
-        abort(404, message="integration not found")
+        abort(404, message=text("integration not found"))
     if row.kind == "internal":
-        abort(409, message="the built-in integration cannot be changed")
+        abort(409, message=text("the built-in integration cannot be changed"))
     if "prometheus_url" in payload:
         payload["prometheus_url"] = _prometheus_url(payload["prometheus_url"], row.kind)
         row.shadow_status = None  # a different Prometheus: the old comparison means nothing
@@ -390,7 +391,7 @@ def update_integration(payload, integration_id):
         payload["allowed_channels"] = _allowed_channels(payload["allowed_channels"], row.kind)
     for key, value in payload.items():
         setattr(row, key, value)
-    _commit_or_conflict("an integration with that name already exists")
+    _commit_or_conflict(text("an integration with that name already exists"))
     record(g.identity.name, "integration.update", target=row.name)
     return row
 
@@ -404,9 +405,9 @@ def delete_integration(integration_id):
     is freed for reuse. Either way it is dropped from any route that filtered on it."""
     row = _get(Integration, integration_id, "integration")
     if row.kind == "internal":
-        abort(409, message="the built-in integration cannot be deleted")
+        abort(409, message=text("the built-in integration cannot be deleted"))
     if row.archived_at is not None:
-        abort(404, message="integration not found")
+        abort(404, message=text("integration not found"))
     name = row.name
     for route in db.scalars(select(Route)).all():
         if route.integration_ids and row.id in route.integration_ids:
@@ -446,18 +447,17 @@ def _allowed_channels(ids, kind):
     channel that exists; other kinds carry none."""
     if kind != "messages":
         if ids:
-            abort(422, message="only a messages integration has allowed channels")
+            abort(422, message=text("only a messages integration has allowed channels"))
         return None
     ids = list(dict.fromkeys(ids or []))
     if not ids:
-        abort(422, message="a messages integration needs at least one allowed channel")
+        abort(422, message=text("a messages integration needs at least one allowed channel"))
     for cid in ids:
         ch = db.get(Channel, cid)
         if ch is None:
-            abort(422, message=f"channel {cid} not found")
+            abort(422, message=text("channel {cid} not found", cid=cid))
         if ch.kind not in MESSAGE_CHANNEL_KINDS:
-            abort(422, message=f"channel {ch.name} is a {ch.kind} channel; messages go to "
-                               "email, Slack or webhook channels")
+            abort(422, message=text("channel {name} is a {kind} channel; messages go to email, Slack or webhook channels", name=ch.name, kind=ch.kind))
     return ids
 
 
@@ -467,11 +467,11 @@ def _prometheus_url(url, kind):
     if not url or not url.strip():
         return None
     if kind != "prometheus":
-        abort(422, message="only a prometheus integration can be compared with a Prometheus")
+        abort(422, message=text("only a prometheus integration can be compared with a Prometheus"))
     try:
         return promclient.check_url(url)
     except promclient.PrometheusError as e:
-        abort(422, message=str(e))
+        abort(422, message=said(e))
 
 
 @blp.route("/integrations/<integration_id>/check", methods=["POST"])
@@ -481,7 +481,7 @@ def check_integration(integration_id):
     """Compare with the integration's Prometheus now (normally done every minute)."""
     row = _get(Integration, integration_id, "integration")
     if not row.prometheus_url:
-        abort(409, message="set a Prometheus URL on this integration first")
+        abort(409, message=text("set a Prometheus URL on this integration first"))
     selfmon.check_shadow(row)
     return row
 
@@ -493,9 +493,9 @@ def rotate_integration(integration_id):
     """Issue a new token; the old one stops working immediately."""
     row = _get(Integration, integration_id, "integration")
     if row.archived_at is not None:
-        abort(404, message="integration not found")
+        abort(404, message=text("integration not found"))
     if row.kind == "internal":
-        abort(409, message="the built-in integration has no token to rotate")
+        abort(409, message=text("the built-in integration has no token to rotate"))
     plaintext, digest, prefix = new_token(INTEGRATION_TOKEN_PREFIX)
     row.token_hash, row.prefix = digest, prefix
     db.commit()

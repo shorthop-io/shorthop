@@ -1,5 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { api, setCsrf, type Me } from "./api";
+import { tr } from "./i18n";
+import { follow } from "./i18n/load";
 
 /* ---------------------------------------------------------------------------------------
    Routing: plain History API. Few enough pages that a router library buys nothing, and the
@@ -70,12 +72,12 @@ export function MeProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<Me | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(() => {
-    api.me().then((m) => { setCsrf(m.csrf_token); setMe(m); setError(null); })
+    api.me().then((m) => { setCsrf(m.csrf_token); follow(m.language); setMe(m); setError(null); })
       .catch((e) => setError(e.message));
   }, []);
   useEffect(load, [load]);
   if (error) return <div className="boot-msg"><p className="error">{error}</p></div>;
-  if (!me) return <div className="boot-msg"><p className="muted">Loading…</p></div>;
+  if (!me) return <div className="boot-msg"><p className="muted">{tr("Loading…")}</p></div>;
   const can = (scope: string) => me.scopes.includes("admin") || me.scopes.includes(scope);
   return <MeCtx.Provider value={{ me, can, reload: load }}>{children}</MeCtx.Provider>;
 }

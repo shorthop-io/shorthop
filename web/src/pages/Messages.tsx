@@ -4,6 +4,8 @@ import { Link, useNow, usePoll } from "../app";
 import { Icon } from "../components/Icon";
 import { Empty, ErrorNotice } from "../components/ui";
 import { relative, wall } from "../time";
+import { T } from "../i18n/T";
+import { tr, word } from "../i18n";
 
 const TONE: Record<MessageDelivery["status"], string> = { sent: "ok", pending: "warn", failed: "danger" };
 
@@ -33,28 +35,28 @@ export function Messages({ search }: { search: URLSearchParams }) {
   return (
     <div className="page">
       <div className="section-head">
-        <h2>Messages</h2>
+        <h2>{tr("Messages")}</h2>
         <div className="seg">
-          {[["", "All"], ["failed", "Failed"], ["pending", "Pending"], ["sent", "Sent"]].map(([v, l]) => (
+          {[["", tr("All##message")], ["failed", tr("Failed##message")], ["pending", tr("Pending##message")], ["sent", tr("Sent##message")]].map(([v, l]) => (
             <button key={v} className={`seg-btn${status === v ? " active" : ""}`} onClick={() => setStatus(v)}>{l}</button>
           ))}
         </div>
       </div>
       <p className="glance">
-        Reports and notes other services sent through Shorthop with a messages key (Integrations → Messages). They never page anyone and are kept for a month.
-        {key && <> Showing messages from <strong>{keyName ?? "one key"}</strong> · <Link to="/messages">show all</Link>.</>}
+        {tr("Reports and notes other services sent through Shorthop with a messages key (Integrations → Messages). They never page anyone and are kept for a month.")}
+        {key && <>{" "}<T k="Showing messages from <b>{keyName}</b> · <a>show all</a>." c={{ b: (kids) => <strong>{kids}</strong>, a: (kids) => <Link to="/messages">{kids}</Link> }} v={{ keyName: keyName ?? tr("one key") }} /></>}
       </p>
       <ErrorNotice>{error}</ErrorNotice>
       <ErrorNotice>{actionError}</ErrorNotice>
       {data && data.length === 0 && (
-        <Empty icon="mail" title="No messages">
-          {status ? "Nothing with that status." : <>Create a messages key under <Link to="/integrations">Integrations</Link> and send with it.</>}
+        <Empty icon="mail" title={tr("No messages")}>
+          {status ? tr("Nothing with that status.") : <><T k="Create a messages key under <a>Integrations</a> and send with it." c={{ a: (kids) => <Link to="/integrations">{kids}</Link> }} /></>}
         </Empty>
       )}
       {data && data.length > 0 && (
         <div className="table-wrap">
           <table>
-            <thead><tr><th>When</th><th>From</th><th>Message</th><th>To</th></tr></thead>
+            <thead><tr><th>{tr("When")}</th><th>{tr("From")}</th><th>{tr("Message")}</th><th>{tr("To")}</th></tr></thead>
             <tbody>
               {data.map((m) => (
                 <MessageRow key={m.id} m={m} now={now} open={open === m.id}
@@ -88,7 +90,7 @@ function MessageRow({ m, now, open, onToggle, onRetry }: {
           </button>
         </td>
         <td>
-          <span className={`badge ${TONE[m.status]}`}>{m.status}</span>
+          <span className={`badge ${TONE[m.status]}`}>{word(m.status)}</span>
           <span className="muted small"> · {channels.join(", ")}</span>
         </td>
       </tr>
@@ -96,30 +98,30 @@ function MessageRow({ m, now, open, onToggle, onRetry }: {
         <tr>
           <td colSpan={4}>
             <pre className="snippet message-text">{m.text}</pre>
-            {m.html && <p className="muted small">Sent with an HTML version for email.</p>}
+            {m.html && <p className="muted small">{tr("Sent with an HTML version for email.")}</p>}
             {m.attachments.length > 0 && (
               <p className="small">
                 <Icon name="file" size={13} /> {m.attachments.map((a) => `${a.name} (${size(a.size)})`).join(", ")}
-                {m.attachments.some((a) => a.stored === false) && <span className="muted"> · files cleared once everything was sent</span>}
+                {m.attachments.some((a) => a.stored === false) && <span className="muted">{" "}{tr("· files cleared once everything was sent")}</span>}
               </p>
             )}
-            {m.idempotency_key && <p className="muted small">Idempotency key <code>{m.idempotency_key}</code></p>}
+            {m.idempotency_key && <p className="muted small"><T k="Idempotency key <code>{idempotency_key}</code>" c={{ code: (kids) => <code>{kids}</code> }} v={{ idempotency_key: m.idempotency_key }} /></p>}
             <table>
-              <thead><tr><th>Channel</th><th>To</th><th>Status</th><th /></tr></thead>
+              <thead><tr><th>{tr("Channel")}</th><th>{tr("To")}</th><th>{tr("Status")}</th><th /></tr></thead>
               <tbody>
                 {m.deliveries.map((d) => (
                   <tr key={d.id}>
-                    <td>{d.channel} <span className="muted small">{d.kind}</span></td>
+                    <td>{d.channel} <span className="muted small">{word(d.kind)}</span></td>
                     <td className="cell-wrap">{d.destination ?? "—"}</td>
                     <td>
-                      <span className={`badge ${TONE[d.status]}`}>{d.status}</span>
-                      {d.attempts > 1 && <span className="muted small"> · {d.attempts} attempts</span>}
-                      {d.status === "pending" && d.attempts > 0 && <span className="muted small"> · next try {relative(d.next_attempt_at, now)}</span>}
+                      <span className={`badge ${TONE[d.status]}`}>{word(d.status)}</span>
+                      {d.attempts > 1 && <span className="muted small">{" "}{tr("· {attempts} attempts", { attempts: d.attempts })}</span>}
+                      {d.status === "pending" && d.attempts > 0 && <span className="muted small">{" "}{tr("· next try {when}", { when: relative(d.next_attempt_at, now) })}</span>}
                       {d.error && <div className="small delivery-error">{d.error}</div>}
                     </td>
                     <td>
                       {d.status === "failed" && (
-                        <button className="btn-ghost btn-sm" onClick={() => onRetry(d)}><Icon name="refresh" size={14} /> Send again</button>
+                        <button className="btn-ghost btn-sm" onClick={() => onRetry(d)}><Icon name="refresh" size={14} />{" "}{tr("Send again")}</button>
                       )}
                     </td>
                   </tr>

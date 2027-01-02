@@ -16,6 +16,8 @@ No rules (NULL) = DEFAULT: email and every paired phone at once, which is what S
 before rules existed, so nobody becomes unreachable by not visiting their account page.
 """
 
+from ..i18n import text
+
 METHODS = ("push", "email", "slack", "sms", "voice")
 NEED_A_NUMBER = ("sms", "voice")
 # How an escalation step may say its people are reached, instead of by their own rules.
@@ -32,26 +34,26 @@ class RuleError(ValueError):
 
 def validate(rules) -> list[dict]:
     if not isinstance(rules, list) or not rules:
-        raise RuleError("at least one rule — otherwise nobody can reach you")
+        raise RuleError(text("at least one rule — otherwise nobody can reach you"))
     if len(rules) > MAX_RULES:
-        raise RuleError(f"at most {MAX_RULES} rules")
+        raise RuleError(text("at most {max} rules", max=MAX_RULES))
     out, seen = [], set()
     for i, r in enumerate(rules, 1):
         if not isinstance(r, dict):
-            raise RuleError(f"rule #{i} must be an object")
+            raise RuleError(text("rule #{n} must be an object", n=i))
         method = r.get("method")
         if method not in METHODS:
-            raise RuleError(f"rule #{i}: method must be one of {', '.join(METHODS)}")
+            raise RuleError(text("rule #{n}: method must be one of {names}", n=i, names=', '.join(METHODS)))
         try:
             delay = int(r.get("delay_minutes", 0))
         except (TypeError, ValueError):
-            raise RuleError(f"rule #{i}: delay_minutes must be a number") from None
+            raise RuleError(text("rule #{n}: delay_minutes must be a number", n=i)) from None
         if not 0 <= delay <= MAX_DELAY_MINUTES:
-            raise RuleError(f"rule #{i}: delay must be 0–{MAX_DELAY_MINUTES} minutes")
+            raise RuleError(text("rule #{n}: delay must be 0–{max} minutes", n=i, max=MAX_DELAY_MINUTES))
         sev = r.get("severities")
         if sev is not None:
             if not isinstance(sev, list) or not all(isinstance(s, str) and s.strip() for s in sev):
-                raise RuleError(f"rule #{i}: severities must be a list of names, or omitted for all")
+                raise RuleError(text("rule #{n}: severities must be a list of names, or omitted for all", n=i))
             sev = sorted({s.strip().lower() for s in sev}) or None
         key = (method, delay, tuple(sev or ()))
         if key in seen:

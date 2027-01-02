@@ -28,6 +28,7 @@ from sqlalchemy import select
 
 from . import relay, telephony
 from .db import SessionLocal
+from .i18n import text
 from .models import Device, Incident, Notification, User, aware, now
 
 logger = logging.getLogger(__name__)
@@ -215,11 +216,11 @@ def _reach_another_way(db, n: Notification) -> None:
     if waiting:
         for o in ahead:
             o.next_attempt_at = min(aware(o.next_attempt_at), now())
-        did, action = "sending their delayed pages now", "brought_forward"
+        did, action = text("sending their delayed pages now"), "brought_forward"
     elif any(o.kind != "push" and o.status in ("sent", "pending") for o in mine):
-        did, action = "they were told another way", "already_told"
+        did, action = text("they were told another way"), "already_told"
     elif any(o.kind == "email" for o in mine):
-        did, action = "and email failed too", "nothing"
+        did, action = text("and email failed too"), "nothing"
     else:
         db.add(Notification(
             incident_id=inc.id, event=n.event, step=n.step, kind="email",
@@ -227,7 +228,7 @@ def _reach_another_way(db, n: Notification) -> None:
             destination=user.email, status="pending", next_attempt_at=now(), until_ack=True,
             # Belongs to that step, so a second phone failing later finds it and sends no other.
             created_at=n.created_at))
-        did, action = "emailing them instead", "emailed"
+        did, action = text("emailing them instead"), "emailed"
     # One text per step, and never after one that failed.
     if (n.kind != "sms" and not any(o.kind == "sms" for o in mine)
             and telephony.ready("sms") and telephony.e164(user.phone)):
@@ -236,7 +237,9 @@ def _reach_another_way(db, n: Notification) -> None:
             target=f"user {user.email} — text, no phone could be reached"[:300],
             destination=f"user:{user.id}", status="pending", next_attempt_at=now(), until_ack=True,
             created_at=n.created_at))
-        did, action = ("texting them instead" if action == "nothing" else f"{did}, and texting them"), "texted"
+        did, action = (text("texting them instead") if action == "nothing"
+                       else text("{did}, and texting them", did=did)), "texted"
     FALLBACKS.labels(action).inc()
     incidents._incident_event(inc, "escalation", "shorthop", f"{lead} — {did}")
-    incidents._slack(db, inc, f":warning: Could not reach {user.name or user.email} by phone — {did}")
+    incidents._slack(db, inc, text(":warning: Could not reach {who} by phone — {did}",
+                                   who=user.name or user.email, did=did))
